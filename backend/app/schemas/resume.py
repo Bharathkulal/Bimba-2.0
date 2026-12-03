@@ -1,39 +1,427 @@
 """
 app/schemas/resume.py
 ---------------------
-Pydantic models for resume create / update / response.
+Canonical Pydantic v2 schemas for the Bimba AI Resume Platform.
+Covers:
+  - Canonical ResumeData structure (shared across creation, parsing, editing, ATS, and PDF export)
+  - Upload & Extraction staging / confirmation payloads
+  - Python-based ATS Analysis response schemas
+  - AI Resume Assistant request/response (before/after comparison)
+  - Skill Gap & Job Matching pipeline schemas
 """
-from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
-from datetime import datetime
+from __future__ import annotations
+
+import uuid
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field, field_validator
 
 
-class ResumeSection(BaseModel):
-    contact: Dict[str, Any] = Field(default_factory=dict)
-    summary: str = ""
-    experience: List[Dict[str, Any]] = Field(default_factory=list)
-    education: List[Dict[str, Any]] = Field(default_factory=list)
-    skills: List[str] = Field(default_factory=list)
-    projects: List[Dict[str, Any]] = Field(default_factory=list)
-    certifications: List[Dict[str, Any]] = Field(default_factory=list)
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
 
+
+DEFAULT_SECTION_ORDER = [
+    "summary",
+    "experience",
+    "projects",
+    "technical_skills",
+    "education",
+    "certifications",
+    "achievements",
+]
+
+
+# ── Canonical ResumeData Sub-Models ────────────────────────────────────────────
+
+class PersonalInfo(BaseModel):
+    full_name: str = ""
+    email: str = ""
+    phone: str = ""
+    location: str = ""
+    headline: str = ""
+    linkedin: str = ""
+    github: str = ""
+    portfolio: str = ""
+
+
+class EducationItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    institution: str = ""
+    degree: str = ""
+    field_of_study: str = ""
+    start_date: str = ""
+    end_date: str = ""
+    gpa: str = ""
+    description_html: str = ""
+
+
+class ExperienceItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    company: str = ""
+    role: str = ""
+    location: str = ""
+    start_date: str = ""
+    end_date: str = ""
+    current: bool = False
+    description_html: str = ""
+
+
+class ProjectItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    name: str = ""
+    role: str = ""
+    tech_stack: List[str] = Field(default_factory=list)
+    link: str = ""
+    start_date: str = ""
+    end_date: str = ""
+    description_html: str = ""
+
+    @field_validator("tech_stack", mode="before")
+    @classmethod
+    def _coerce_tech_stack(cls, v: Any) -> List[str]:
+        if v is None:
+            return []
+        if isinstance(v, str):
+            return [s.strip() for s in v.split(",") if s.strip()]
+        return [str(s).strip() for s in v if str(s).strip()]
+
+
+class CertificationItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    name: str = ""
+    issuer: str = ""
+    issue_date: str = ""
+    credential_url: str = ""
+
+
+class AchievementItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    title: str = ""
+    issuer: str = ""
+    date: str = ""
+    description_html: str = ""
+
+
+class TechnicalSkills(BaseModel):
+    languages: List[str] = Field(default_factory=list)
+    frameworks: List[str] = Field(default_factory=list)
+    tools: List[str] = Field(default_factory=list)
+    databases: List[str] = Field(default_factory=list)
+    soft_skills: List[str] = Field(default_factory=list)
+    all_skills: List[str] = Field(default_factory=list)
+
+    def flattened_unique(self) -> List[str]:
+        seen: set[str] = set()
+        result: List[str] = []
+        for group in (
+            self.languages,
+            self.frameworks,
+            self.tools,
+            self.databases,
+            self.soft_skills,
+            self.all_skills,
+        ):
+            for item in group:
+                cleaned = item.strip()
+                key = cleaned.lower()
+                if cleaned and key not in seen:
+                    seen.add(key)
+                    result.append(cleaned)
+        return result
+
+
+class CustomSection(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    title: str = ""
+    content_html: str = ""
+
+
+class FormattingConfig(BaseModel):
+    template_id: Literal["technical-ats", "executive-classic", "modern-minimal"] = "technical-ats"
+    font_family: Literal["inter", "georgia", "merriweather", "roboto", "mono"] = "inter"
+    font_size: Literal["compact", "standard", "relaxed"] = "standard"
+    accent_color: str = "#B8860B"
+    section_spacing: Literal["tight", "normal", "spacious"] = "normal"
+
+
+class ResumeData(BaseModel):
+    personal_info: PersonalInfo = Field(default_factory=PersonalInfo)
+    summary_html: str = ""
+    education: List[EducationItem] = Field(default_factory=list)
+    experience: List[ExperienceItem] = Field(default_factory=list)
+    projects: List[ProjectItem] = Field(default_factory=list)
+    technical_skills: TechnicalSkills = Field(default_factory=TechnicalSkills)
+    certifications: List[CertificationItem] = Field(default_factory=list)
+    achievements: List[AchievementItem] = Field(default_factory=list)
+    custom_sections: List[CustomSection] = Field(default_factory=list)
+    section_order: List[str] = Field(default_factory=lambda: list(DEFAULT_SECTION_ORDER))
+    formatting: FormattingConfig = Field(default_factory=FormattingConfig)
+
+
+# ── Legacy Compatibility Helper ────────────────────────────────────────────────
+
+def legacy_sections_to_resume_data(sections: Dict[str, Any]) -> ResumeData:
+    """
+    Convert legacy `sections` dict (from earlier Bimba schema) into canonical `ResumeData`
+    without losing any existing MongoDB user data.
+    """
+    if not sections:
+        return ResumeData()
+
+    # If already canonical shape
+    if "personal_info" in sections or "technical_skills" in sections:
+        return ResumeData.model_validate(sections)
+
+    contact = sections.get("contact") or {}
+    personal = PersonalInfo(
+        full_name=str(contact.get("name") or contact.get("full_name") or ""),
+        email=str(contact.get("email") or ""),
+        phone=str(contact.get("phone") or ""),
+        location=str(contact.get("location") or ""),
+        headline=str(contact.get("headline") or ""),
+        linkedin=str(contact.get("linkedin") or ""),
+        github=str(contact.get("github") or ""),
+        portfolio=str(contact.get("portfolio") or ""),
+    )
+
+    raw_summary = str(sections.get("summary") or "").strip()
+    summary_html = f"<p>{raw_summary}</p>" if raw_summary and not raw_summary.startswith("<") else raw_summary
+
+    experience = []
+    for item in sections.get("experience") or []:
+        if isinstance(item, dict):
+            desc = str(item.get("description") or item.get("description_html") or "")
+            if desc and not desc.startswith("<"):
+                desc = f"<p>{desc}</p>"
+            experience.append(ExperienceItem(
+                company=str(item.get("company") or ""),
+                role=str(item.get("role") or item.get("title") or ""),
+                location=str(item.get("location") or ""),
+                start_date=str(item.get("start_date") or ""),
+                end_date=str(item.get("end_date") or ""),
+                current=bool(item.get("current", False)),
+                description_html=desc,
+            ))
+
+    education = []
+    for item in sections.get("education") or []:
+        if isinstance(item, dict):
+            education.append(EducationItem(
+                institution=str(item.get("institution") or item.get("school") or ""),
+                degree=str(item.get("degree") or ""),
+                field_of_study=str(item.get("field_of_study") or item.get("major") or ""),
+                start_date=str(item.get("start_date") or ""),
+                end_date=str(item.get("end_date") or item.get("year") or ""),
+                gpa=str(item.get("gpa") or ""),
+            ))
+
+    projects = []
+    for item in sections.get("projects") or []:
+        if isinstance(item, dict):
+            desc = str(item.get("description") or item.get("description_html") or "")
+            if desc and not desc.startswith("<"):
+                desc = f"<p>{desc}</p>"
+            projects.append(ProjectItem(
+                name=str(item.get("name") or item.get("title") or ""),
+                tech_stack=item.get("tech_stack") or item.get("technologies") or [],
+                link=str(item.get("link") or item.get("url") or ""),
+                description_html=desc,
+            ))
+
+    certifications = []
+    for item in sections.get("certifications") or []:
+        if isinstance(item, dict):
+            certifications.append(CertificationItem(
+                name=str(item.get("name") or item.get("title") or ""),
+                issuer=str(item.get("issuer") or item.get("organization") or ""),
+                issue_date=str(item.get("date") or item.get("issue_date") or ""),
+                credential_url=str(item.get("url") or item.get("credential_url") or ""),
+            ))
+
+    skills_list = [str(s).strip() for s in (sections.get("skills") or []) if str(s).strip()]
+
+    return ResumeData(
+        personal_info=personal,
+        summary_html=summary_html,
+        experience=experience,
+        education=education,
+        projects=projects,
+        technical_skills=TechnicalSkills(all_skills=skills_list),
+        certifications=certifications,
+    )
+
+
+# ── Resume CRUD Payloads ───────────────────────────────────────────────────────
 
 class ResumeCreate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=200, examples=["Software Engineer Resume"])
-    sections: ResumeSection = Field(default_factory=ResumeSection)
+    title: str = Field(..., min_length=1, max_length=200)
+    target_role: str = Field(default="", max_length=200)
+    resume_data: Optional[ResumeData] = None
+    sections: Optional[Dict[str, Any]] = None  # backward compat
+    is_default: bool = False
 
 
 class ResumeUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=200)
-    sections: Optional[ResumeSection] = None
+    target_role: Optional[str] = Field(None, max_length=200)
+    edited_resume: Optional[ResumeData] = None
+    sections: Optional[Dict[str, Any]] = None  # backward compat
+    version: Optional[str] = Field(None, max_length=32)
+
+
+class OriginalResumeMetadata(BaseModel):
+    source_type: Literal["created", "uploaded", "duplicated"] = "created"
+    filename: Optional[str] = None
+    content_type: Optional[str] = None
+    file_size_bytes: Optional[int] = None
+    uploaded_at: Optional[str] = None
+    snapshot_data: Optional[Dict[str, Any]] = None
+
+
+class PipelineStepStatus(BaseModel):
+    status: Literal["completed", "fallback", "skipped", "failed", "pending"]
+    detail: str = ""
+    timestamp: Optional[str] = None
 
 
 class ResumeResponse(BaseModel):
     id: str
     user_id: str
     title: str
-    sections: ResumeSection
+    target_role: str = ""
+    version: str = "v1.0"
+    is_default: bool = False
+    source_type: Literal["created", "uploaded", "duplicated"] = "created"
+    processing_status: str = "completed"
+    processing_steps: Dict[str, PipelineStepStatus] = Field(default_factory=dict)
+    content_hash: str = ""
+    original_resume: Dict[str, Any] = Field(default_factory=dict)
+    original_text: str = ""
+    structured_resume_data: Optional[ResumeData] = None
+    edited_resume: ResumeData
+    latest_ats_score: Optional[int] = None
     created_at: str
     updated_at: str
 
     model_config = {"from_attributes": True}
+
+
+# ── Upload Staging & Confirmation Payloads ─────────────────────────────────────
+
+class UploadParsePreviewResponse(BaseModel):
+    suggested_title: str
+    target_role: str = ""
+    original_resume: OriginalResumeMetadata
+    original_text: str
+    structured_resume_data: ResumeData
+    content_hash: str
+    ai_provider_used: Optional[str] = None
+    ai_fallback_used: bool = False
+    warnings: List[str] = Field(default_factory=list)
+    processing_steps: Dict[str, PipelineStepStatus] = Field(default_factory=dict)
+    duplicate_existing_id: Optional[str] = None
+
+
+class UploadConfirmRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    target_role: str = Field(default="", max_length=200)
+    original_resume: OriginalResumeMetadata
+    original_text: str
+    structured_resume_data: ResumeData
+    edited_resume: ResumeData
+    content_hash: str
+    processing_steps: Dict[str, PipelineStepStatus] = Field(default_factory=dict)
+    is_default: bool = False
+    run_ats_and_matching: bool = True
+
+
+# ── ATS Analysis Schemas ───────────────────────────────────────────────────────
+
+class ATSAnalyzeRequest(BaseModel):
+    target_role: Optional[str] = None
+    job_description: Optional[str] = None
+
+
+class FormattingIssue(BaseModel):
+    severity: Literal["high", "medium", "low"]
+    issue: str
+    recommendation: str
+
+
+class ATSSuggestion(BaseModel):
+    section: str
+    priority: Literal["high", "medium", "low"]
+    issue: str
+    action: str
+
+
+class ATSAnalysisResponse(BaseModel):
+    id: Optional[str] = None
+    resume_id: str
+    user_id: str
+    overall_score: int
+    breakdown: Dict[str, int]  # completeness, keyword_match, skills_depth, impact_metrics, formatting
+    matched_keywords: List[str] = Field(default_factory=list)
+    missing_keywords: List[str] = Field(default_factory=list)
+    skills_analysis: Dict[str, List[str]] = Field(default_factory=dict)
+    formatting_issues: List[FormattingIssue] = Field(default_factory=list)
+    strengths: List[str] = Field(default_factory=list)
+    improvement_suggestions: List[ATSSuggestion] = Field(default_factory=list)
+    target_role_used: str = ""
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+# ── AI Resume Assistant Schemas ────────────────────────────────────────────────
+
+class AIAssistRequest(BaseModel):
+    section_type: Literal["summary", "experience", "projects", "achievements", "skills", "custom"]
+    item_id: Optional[str] = None
+    content: str = Field(..., min_length=5, max_length=8000)
+    instruction: str = Field(
+        default="Improve clarity, strong action verbs, and ATS keyword density without inventing facts or metrics.",
+        max_length=500,
+    )
+    target_role: Optional[str] = None
+
+
+class AIAssistResponse(BaseModel):
+    section_type: str
+    item_id: Optional[str] = None
+    original_content: str
+    suggested_content: str
+    rationale: str
+    provider_used: str
+    preserved_facts_notice: str = (
+        "Review carefully before accepting. Only verified details from your input were retained."
+    )
+
+
+# ── Skill Gap & Job Matching Pipeline Schemas ──────────────────────────────────
+
+class MatchedJobItem(BaseModel):
+    job_id: str
+    title: str
+    company_name: str = ""
+    location: str = ""
+    match_percentage: int
+    matched_skills: List[str] = Field(default_factory=list)
+    missing_skills: List[str] = Field(default_factory=list)
+    source: str = "mongodb_jobs"
+
+
+class SkillGapResult(BaseModel):
+    target_role: str = ""
+    current_skills: List[str] = Field(default_factory=list)
+    target_skills: List[str] = Field(default_factory=list)
+    missing_skills: List[str] = Field(default_factory=list)
+    coverage_percentage: int = 0
+    note: str = ""
+
+
+class PipelineSummaryResponse(BaseModel):
+    resume_id: str
+    ats_analysis: Optional[ATSAnalysisResponse] = None
+    skill_gap: SkillGapResult
+    matched_jobs: List[MatchedJobItem] = Field(default_factory=list)
+    processing_steps: Dict[str, PipelineStepStatus] = Field(default_factory=dict)

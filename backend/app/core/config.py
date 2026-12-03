@@ -4,10 +4,13 @@ app/core/config.py
 Centralised settings loaded from the .env file.
 Pydantic BaseSettings automatically reads environment variables.
 """
+from pathlib import Path
 from pydantic_settings import BaseSettings
 from pydantic import field_validator
 from typing import List
 import json
+
+_BACKEND_ENV = Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
@@ -40,7 +43,7 @@ class Settings(BaseSettings):
             return json.loads(v)
         return v
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    model_config = {"env_file": str(_BACKEND_ENV), "env_file_encoding": "utf-8"}
 
 
 # Single shared instance — import this everywhere

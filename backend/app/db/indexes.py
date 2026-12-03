@@ -28,6 +28,10 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
         [("user_id", ASCENDING), ("updated_at", DESCENDING)],
         name="idx_resumes_user_updated"
     )
+    await db.resumes.create_index(
+        [("user_id", ASCENDING), ("content_hash", ASCENDING)],
+        name="idx_resumes_user_content_hash"
+    )
 
     # ── jobs ─────────────────────────────────────────────────────────
     await db.jobs.create_index(

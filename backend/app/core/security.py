@@ -1,30 +1,37 @@
 """
 app/core/security.py
 --------------------
-JWT token creation / verification and bcrypt password hashing.
+JWT token creation / verification (PyJWT) and bcrypt password hashing.
+Compatible with standard $2b$ bcrypt hashes stored in MongoDB.
 """
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from jose import JWTError, jwt
-from passlib.context import CryptContext
+import bcrypt
+import jwt
+from jwt import PyJWTError
 
 from app.core.config import settings
-
-# ── bcrypt password context ───────────────────────────────────────────────────
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 # ── Password utilities ────────────────────────────────────────────────────────
 
 def hash_password(plain_password: str) -> str:
     """Return bcrypt hash of a plain-text password."""
-    return pwd_context.hash(plain_password)
+    pw_bytes = plain_password.encode("utf-8")[:72]
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(pw_bytes, salt).decode("utf-8")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Return True if plain_password matches the stored bcrypt hash."""
-    return pwd_context.verify(plain_password, hashed_password)
+    if not plain_password or not hashed_password:
+        return False
+    try:
+        pw_bytes = plain_password.encode("utf-8")[:72]
+        return bcrypt.checkpw(pw_bytes, hashed_password.encode("utf-8"))
+    except Exception:
+        return False
 
 
 # ── JWT utilities ─────────────────────────────────────────────────────────────
@@ -49,5 +56,5 @@ def decode_access_token(token: str) -> Optional[dict]:
     """
     try:
         return jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.ALGORITHM])
-    except JWTError:
+    except PyJWTError:
         return None

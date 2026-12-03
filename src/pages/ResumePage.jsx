@@ -1,169 +1,306 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   FileText,
   Plus,
+  UploadCloud,
   Download,
   Edit3,
   Copy,
   Trash2,
   CheckCircle2,
   Sparkles,
-  ExternalLink,
+  BarChart3,
   Layers,
-  ArrowRight,
   X,
   Check,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
   FileCheck,
+  Eye,
 } from 'lucide-react';
+import { createEmptyResumeData, resumeApi } from '../services/resumeApi';
+import ResumeUploadFlow from '../components/resume/ResumeUploadFlow';
+import ResumeEditorWorkspace from '../components/resume/ResumeEditorWorkspace';
+import ATSDiagnosticsPanel from '../components/resume/ATSDiagnosticsPanel';
+import ResumePreview from '../components/resume/ResumePreview';
+
+const TEMPLATES = [
+  {
+    id: 'technical-ats',
+    name: 'Technical ATS Standard',
+    type: 'Single-Column Parser Standard',
+    bestFor: 'AI, Machine Learning, Software & Backend Roles',
+  },
+  {
+    id: 'executive-classic',
+    name: 'Executive Classic Serif',
+    type: 'Traditional Chronological Layout',
+    bestFor: 'Campus Placements, Consulting & Core Engineering',
+  },
+  {
+    id: 'modern-minimal',
+    name: 'Modern Minimal',
+    type: 'Left-Aligned Typographic Hierarchy',
+    bestFor: 'Full-Stack Web, Product & Cloud Engineering',
+  },
+];
 
 export default function ResumePage({ user }) {
-  const [resumes, setResumes] = useState([
-    {
-      id: 1,
-      title: 'Full-Stack AI Engineer Resume',
-      version: 'v2.4',
-      isDefault: true,
-      atsScore: 94,
-      updatedAt: 'Updated today',
-      status: 'ATS Optimized',
-      targetRole: 'Associate AI Engineer (Infosys, TechCorp)',
-      sections: ['Work Experience', 'Core AI Projects', 'Technical Skills', 'Academic Credentials'],
-    },
-    {
-      id: 2,
-      title: 'Data & Machine Learning Specialist',
-      version: 'v1.8',
-      isDefault: false,
-      atsScore: 89,
-      updatedAt: 'Updated 3 days ago',
-      status: 'Ready',
-      targetRole: 'Junior ML Developer (Cognitive Labs)',
-      sections: ['ML Pipeline Projects', 'Python/PyTorch', 'Data Structures', 'College Honors'],
-    },
-    {
-      id: 3,
-      title: 'Cloud & Systems Intern Resume',
-      version: 'v1.2',
-      isDefault: false,
-      atsScore: 86,
-      updatedAt: 'Updated 1 week ago',
-      status: 'Ready',
-      targetRole: 'Cloud Solutions Intern (Wipro)',
-      sections: ['Docker & Cloud Deployment', 'FastAPI Services', 'Database Systems', 'Coursework'],
-    },
-  ]);
+  // Navigation modes inside Resume suite: 'list' | 'upload' | 'editor' | 'ats'
+  const [viewMode, setViewMode] = useState('list');
+  const [resumes, setResumes] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
 
+  // Active selected resume for Editor / ATS / Preview
+  const [activeResume, setActiveResume] = useState(null);
+  const [previewResume, setPreviewResume] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [busyId, setBusyId] = useState(null);
+
+  // Create-from-scratch Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newResumeTitle, setNewResumeTitle] = useState('');
-  const [selectedTemplate, setSelectedTemplate] = useState('technical-ai');
-  const [activePreviewResume, setActivePreviewResume] = useState(null);
+  const [newTitle, setNewTitle] = useState('');
+  const [newTargetRole, setNewTargetRole] = useState('');
+  const [selectedTemplate, setSelectedTemplate] = useState('technical-ats');
+  const [creating, setCreating] = useState(false);
 
-  const templates = [
-    {
-      id: 'technical-ai',
-      name: 'AI & Systems Specialist',
-      type: 'Single-Column ATS Standard',
-      bestFor: 'Machine Learning, Backend & AI Roles',
-      atsMatch: '98% Parser Compatibility',
-    },
-    {
-      id: 'cloud-fullstack',
-      name: 'Full-Stack Modern Web',
-      type: 'Modular Professional Layout',
-      bestFor: 'React, Node, Cloud & API Development',
-      atsMatch: '95% Parser Compatibility',
-    },
-    {
-      id: 'data-analytics',
-      name: 'Data Science & Analytics',
-      type: 'Metric & Impact Structured',
-      bestFor: 'Data Analytics, SQL, Python Benchmarking',
-      atsMatch: '96% Parser Compatibility',
-    },
-  ];
-
-  const handleCreateResume = (e) => {
-    e.preventDefault();
-    if (!newResumeTitle.trim()) return;
-
-    const newEntry = {
-      id: Date.now(),
-      title: newResumeTitle.trim(),
-      version: 'v1.0',
-      isDefault: false,
-      atsScore: 92,
-      updatedAt: 'Just now',
-      status: 'Draft',
-      targetRole: 'General Placement Drive',
-      sections: ['Personal Info', 'Projects', 'Skills', 'Education'],
-    };
-
-    setResumes([newEntry, ...resumes]);
-    setNewResumeTitle('');
-    setShowCreateModal(false);
-  };
-
-  const handleSetDefault = (id) => {
-    setResumes(
-      resumes.map((r) => ({
-        ...r,
-        isDefault: r.id === id,
-      }))
-    );
-  };
-
-  const handleDuplicate = (resume) => {
-    const copy = {
-      ...resume,
-      id: Date.now(),
-      title: `${resume.title} (Copy)`,
-      version: 'v1.0',
-      isDefault: false,
-      updatedAt: 'Just now',
-    };
-    setResumes([copy, ...resumes]);
-  };
-
-  const handleDelete = (id) => {
-    if (resumes.length <= 1) {
-      alert('You must maintain at least one resume profile for placement ingestion.');
-      return;
+  const loadResumes = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const list = await resumeApi.listResumes();
+      setResumes(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setError(err.message || 'Unable to load resumes from server.');
+    } finally {
+      setLoading(false);
     }
-    setResumes(resumes.filter((r) => r.id !== id));
   };
 
+  useEffect(() => {
+    loadResumes();
+  }, []);
+
+  const handleCreateResume = async (e) => {
+    e.preventDefault();
+    if (!newTitle.trim()) return;
+    setCreating(true);
+    setActionError('');
+    try {
+      const initialData = createEmptyResumeData(user);
+      initialData.formatting.template_id = selectedTemplate;
+      initialData.personal_info.headline = newTargetRole.trim();
+
+      const created = await resumeApi.createResume({
+        title: newTitle.trim(),
+        target_role: newTargetRole.trim(),
+        resume_data: initialData,
+      });
+
+      setResumes((prev) => [created, ...prev]);
+      setNewTitle('');
+      setNewTargetRole('');
+      setShowCreateModal(false);
+      setActiveResume(created);
+      setViewMode('editor');
+    } catch (err) {
+      setActionError(err.message || 'Failed to create resume.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleOpenEditor = async (resumeId) => {
+    setBusyId(resumeId);
+    setActionError('');
+    try {
+      const fullDoc = await resumeApi.getResume(resumeId);
+      setActiveResume(fullDoc);
+      setViewMode('editor');
+    } catch (err) {
+      setActionError(err.message || 'Could not load resume.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOpenAts = async (resumeId) => {
+    setBusyId(resumeId);
+    setActionError('');
+    try {
+      const fullDoc = await resumeApi.getResume(resumeId);
+      setActiveResume(fullDoc);
+      setViewMode('ats');
+    } catch (err) {
+      setActionError(err.message || 'Could not load ATS diagnostics.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDuplicate = async (id) => {
+    setBusyId(id);
+    setActionError('');
+    try {
+      const copy = await resumeApi.duplicateResume(id);
+      setResumes((prev) => [copy, ...prev]);
+    } catch (err) {
+      setActionError(err.message || 'Failed to duplicate resume.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSetDefault = async (id) => {
+    setBusyId(id);
+    setActionError('');
+    try {
+      const updated = await resumeApi.setDefaultResume(id);
+      setResumes((prev) =>
+        prev.map((r) => ({ ...r, is_default: r.id === updated.id }))
+      );
+    } catch (err) {
+      setActionError(err.message || 'Failed to set default resume.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setActionError('');
+    try {
+      await resumeApi.deleteResume(deleteTarget.id);
+      setResumes((prev) => prev.filter((r) => r.id !== deleteTarget.id));
+      if (activeResume?.id === deleteTarget.id) {
+        setActiveResume(null);
+        setViewMode('list');
+      }
+      setDeleteTarget(null);
+    } catch (err) {
+      setActionError(err.message || 'Failed to delete resume.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleDownloadPdf = async (resume) => {
+    setBusyId(resume.id);
+    setActionError('');
+    try {
+      await resumeApi.downloadResumePdf(resume.id, `${resume.title || 'resume'}.pdf`);
+    } catch (err) {
+      setActionError(err.message || 'PDF generation failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  // Sub-views: Upload, Editor, ATS Diagnostics
+  if (viewMode === 'upload') {
+    return (
+      <ResumeUploadFlow
+        onCancel={() => setViewMode('list')}
+        onUploadConfirmed={(saved) => {
+          setResumes((prev) => [saved, ...prev]);
+          setActiveResume(saved);
+          setViewMode('editor');
+        }}
+      />
+    );
+  }
+
+  if (viewMode === 'editor' && activeResume) {
+    return (
+      <ResumeEditorWorkspace
+        resumeRecord={activeResume}
+        onResumeUpdated={(updated) => {
+          setActiveResume(updated);
+          setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+        }}
+        onBack={() => setViewMode('list')}
+        onOpenAts={() => setViewMode('ats')}
+      />
+    );
+  }
+
+  if (viewMode === 'ats' && activeResume) {
+    return (
+      <ATSDiagnosticsPanel
+        resumeRecord={activeResume}
+        onBackToEditor={() => setViewMode('editor')}
+        onBackToList={() => setViewMode('list')}
+        onScoreUpdated={(id, newScore) => {
+          setActiveResume((prev) => (prev ? { ...prev, latest_ats_score: newScore } : prev));
+          setResumes((prev) =>
+            prev.map((r) => (r.id === id ? { ...r, latest_ats_score: newScore } : r))
+          );
+        }}
+      />
+    );
+  }
+
+  // Default View: My Resumes Portfolio + Create / Upload Launchers
   return (
     <div className="space-y-8">
-      {/* ── Page Header & Quick Builder Trigger ── */}
+      {/* Header */}
       <div className="relative rounded-2xl bg-gradient-to-r from-[#121212] via-[#161616] to-[#121212] border border-[#292929] p-6 sm:p-8 overflow-hidden shadow-xl">
         <div className="absolute top-0 right-0 w-80 h-full bg-[#E5C34B]/5 blur-3xl pointer-events-none" />
 
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#181818] border border-[#E5C34B]/30 text-[#E5C34B] text-[11px] font-mono font-semibold tracking-wider uppercase mb-3">
               <Sparkles className="w-3.5 h-3.5 text-[#E5C34B]" />
-              <span>AI RESUME SUITE</span>
+              <span>AI RESUME ENGINEERING SUITE</span>
             </div>
             <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-white tracking-tight font-['Inter',sans-serif]">
-              Resume Builder & Management
+              Resume Management & Builder
             </h1>
             <p className="text-sm text-[#A1A1A1] mt-1.5 max-w-2xl leading-relaxed">
-              Create, customize, and optimize recruiter-approved resumes designed specifically to pass modern corporate ATS algorithms and Dr. B. B. Hegde Placement Cell guidelines.
+              Build from scratch with TipTap rich editing, upload PDF/DOCX documents with AI verification, run Python ATS diagnostics, and export clean PDFs.
             </p>
           </div>
 
-          <button
-            onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-2 bg-gradient-to-r from-[#D9B43F] via-[#E5C158] to-[#C49E2D] hover:from-[#F0D77A] hover:to-[#D9B43F] text-black font-bold text-xs uppercase tracking-wider px-6 py-3.5 rounded-xl shadow-md shadow-[#D9B43F]/20 hover:shadow-[#D9B43F]/30 transition-all duration-200 cursor-pointer active:scale-[0.98] shrink-0"
-          >
-            <Plus className="w-4 h-4 text-black stroke-[3]" />
-            <span>Create New Resume</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setViewMode('upload')}
+              className="inline-flex items-center gap-2 bg-[#181818] hover:bg-[#222222] text-white hover:text-[#E5C34B] border border-[#292929] hover:border-[#E5C34B]/40 font-bold text-xs uppercase tracking-wider px-5 py-3.5 rounded-xl transition-all cursor-pointer"
+            >
+              <UploadCloud className="w-4 h-4 text-[#E5C34B]" />
+              <span>Upload PDF / DOCX</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="inline-flex items-center gap-2 bg-gradient-to-r from-[#D9B43F] via-[#E5C158] to-[#C49E2D] hover:from-[#F0D77A] hover:to-[#D9B43F] text-black font-bold text-xs uppercase tracking-wider px-6 py-3.5 rounded-xl shadow-md shadow-[#D9B43F]/20 transition-all cursor-pointer active:scale-[0.98]"
+            >
+              <Plus className="w-4 h-4 text-black stroke-[3]" />
+              <span>Create From Scratch</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* ── Section 1: Saved Resumes Portfolio ── */}
+      {actionError && (
+        <div className="p-4 rounded-xl bg-[#1C1212] border border-red-500/40 text-red-200 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button type="button" onClick={() => setActionError('')} className="text-[#A1A1A1] hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* My Resumes Portfolio (Real MongoDB Data) */}
       <div className="bg-[#121212] rounded-2xl border border-[#292929] p-6 shadow-sm">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-[#292929] mb-5 gap-2">
           <div className="flex items-center gap-2.5">
@@ -171,110 +308,196 @@ export default function ResumePage({ user }) {
               <FileText className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Saved Resumes Portfolio</h2>
-              <p className="text-xs text-[#A1A1A1]">Manage multiple tailored variants for different campus recruitment drives</p>
+              <h2 className="text-base font-bold text-white">My Resumes</h2>
+              <p className="text-xs text-[#A1A1A1]">
+                Persisted in MongoDB with original snapshots preserved separately from edits
+              </p>
             </div>
           </div>
-          <span className="text-xs font-mono text-[#E5C34B]">
-            {resumes.length} Active Profiles
-          </span>
-        </div>
-
-        <div className="space-y-4">
-          {resumes.map((resume) => (
-            <motion.div
-              key={resume.id}
-              layout
-              className={`p-4 sm:p-5 rounded-xl bg-[#0B0B0B] border transition-all ${
-                resume.isDefault
-                  ? 'border-[#E5C34B]/50 shadow-md shadow-[#E5C34B]/5'
-                  : 'border-[#292929] hover:border-[#E5C34B]/30'
-              }`}
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-mono text-[#E5C34B]">{resumes.length} Stored</span>
+            <button
+              type="button"
+              onClick={loadResumes}
+              className="p-1.5 rounded-lg bg-[#181818] border border-[#292929] text-[#A1A1A1] hover:text-white cursor-pointer"
+              title="Refresh Resumes"
             >
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm sm:text-base font-bold text-white">
-                      {resume.title}
-                    </h3>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#181818] border border-[#292929] text-[#A1A1A1]">
-                      {resume.version}
-                    </span>
-                    {resume.isDefault && (
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#292315] border border-[#E5C34B]/40 text-[#E5C34B]">
-                        DEFAULT PLACEMENT
-                      </span>
-                    )}
-                  </div>
-
-                  <p className="text-xs text-[#A1A1A1]">
-                    Target: <strong className="text-slate-300">{resume.targetRole}</strong>
-                  </p>
-
-                  <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-[#A1A1A1]">
-                    <span className="flex items-center gap-1 text-[#E5C34B] font-semibold">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-[#E5C34B]" />
-                      ATS Diagnostic Score: {resume.atsScore}%
-                    </span>
-                    <span>•</span>
-                    <span>{resume.updatedAt}</span>
-                  </div>
-                </div>
-
-                {/* Resume Action Buttons */}
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    onClick={() => setActivePreviewResume(resume)}
-                    className="px-3.5 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-xs font-semibold text-white hover:text-[#E5C34B] transition-colors cursor-pointer"
-                  >
-                    Preview
-                  </button>
-                  <button
-                    onClick={() => alert(`Opening AI Editor for "${resume.title}"...`)}
-                    className="px-3.5 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-xs font-semibold text-white hover:text-[#E5C34B] transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5 text-[#E5C34B]" />
-                    <span>Edit</span>
-                  </button>
-                  <button
-                    onClick={() => alert(`Downloading ATS-Formatted PDF for "${resume.title}"...`)}
-                    className="px-3 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-xs font-medium text-[#A1A1A1] hover:text-white transition-colors cursor-pointer"
-                    title="Download ATS PDF"
-                  >
-                    <Download className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={() => handleDuplicate(resume)}
-                    className="p-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-xs font-medium text-[#A1A1A1] hover:text-white transition-colors cursor-pointer"
-                    title="Duplicate Resume"
-                  >
-                    <Copy className="w-4 h-4" />
-                  </button>
-                  {!resume.isDefault && (
-                    <button
-                      onClick={() => handleSetDefault(resume.id)}
-                      className="px-2.5 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-[11px] font-mono text-[#A1A1A1] hover:text-[#E5C34B] transition-colors cursor-pointer"
-                    >
-                      Set Default
-                    </button>
-                  )}
-                  {resumes.length > 1 && (
-                    <button
-                      onClick={() => handleDelete(resume.id)}
-                      className="p-2 rounded-xl bg-[#181818] hover:bg-[#251515] border border-transparent hover:border-red-500/30 text-xs font-medium text-[#888888] hover:text-red-400 transition-colors cursor-pointer"
-                      title="Delete Resume"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </motion.div>
-          ))}
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
+
+        {/* 4 UI States: Loading / Error / Empty / Data */}
+        {loading ? (
+          <div className="py-12 text-center space-y-3">
+            <Loader2 className="w-7 h-7 animate-spin text-[#E5C34B] mx-auto" />
+            <p className="text-xs font-mono text-[#A1A1A1]">Fetching your resumes from MongoDB...</p>
+          </div>
+        ) : error ? (
+          <div className="p-6 rounded-xl bg-[#1C1212] border border-red-500/40 text-center space-y-3">
+            <AlertCircle className="w-7 h-7 text-red-400 mx-auto" />
+            <p className="text-sm font-semibold text-white">{error}</p>
+            <button
+              type="button"
+              onClick={loadResumes}
+              className="px-4 py-2 rounded-xl bg-[#2A1818] hover:bg-[#3A2020] border border-red-500/30 text-xs font-semibold text-white cursor-pointer"
+            >
+              Retry Connection
+            </button>
+          </div>
+        ) : resumes.length === 0 ? (
+          <div className="py-12 px-4 text-center border border-dashed border-[#292929] rounded-xl bg-[#0B0B0B] space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#181818] border border-[#E5C34B]/30 text-[#E5C34B] flex items-center justify-center mx-auto">
+              <FileCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-white">No Resumes Found Yet</h3>
+              <p className="text-xs text-[#A1A1A1] mt-1 max-w-md mx-auto">
+                Create a structured resume from scratch or upload an existing PDF/DOCX document to run AI extraction and Python ATS diagnostics.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setViewMode('upload')}
+                className="px-4 py-2.5 rounded-xl bg-[#181818] border border-[#292929] hover:border-[#E5C34B]/40 text-xs font-semibold text-white cursor-pointer"
+              >
+                Upload PDF / DOCX
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9B43F] to-[#C49E2D] text-black font-bold text-xs uppercase cursor-pointer"
+              >
+                Create Resume
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {resumes.map((resume) => {
+              const isBusy = busyId === resume.id;
+              return (
+                <motion.div
+                  key={resume.id}
+                  layout
+                  className={`p-4 sm:p-5 rounded-xl bg-[#0B0B0B] border transition-all ${
+                    resume.is_default
+                      ? 'border-[#E5C34B]/50 shadow-md shadow-[#E5C34B]/5'
+                      : 'border-[#292929] hover:border-[#E5C34B]/30'
+                  }`}
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm sm:text-base font-bold text-white">{resume.title}</h3>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#181818] border border-[#292929] text-[#A1A1A1]">
+                          {resume.version || 'v1.0'}
+                        </span>
+                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-[#181818] border border-[#292929] text-[#E5C34B]">
+                          {resume.source_type || 'created'}
+                        </span>
+                        {resume.is_default && (
+                          <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#292315] border border-[#E5C34B]/40 text-[#E5C34B]">
+                            DEFAULT
+                          </span>
+                        )}
+                      </div>
+
+                      {resume.target_role && (
+                        <p className="text-xs text-[#A1A1A1]">
+                          Target Role: <strong className="text-slate-300">{resume.target_role}</strong>
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-[#A1A1A1]">
+                        <span className="flex items-center gap-1 text-[#E5C34B] font-semibold">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#E5C34B]" />
+                          {typeof resume.latest_ats_score === 'number'
+                            ? `ATS Score: ${resume.latest_ats_score}/100`
+                            : 'ATS Not Analyzed Yet'}
+                        </span>
+                        <span>•</span>
+                        <span className="font-mono text-[11px]">
+                          Updated {new Date(resume.updated_at).toLocaleDateString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewResume(resume)}
+                        className="px-3 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-xs font-semibold text-white hover:text-[#E5C34B] flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Preview</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleOpenEditor(resume.id)}
+                        className="px-3.5 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-xs font-semibold text-white hover:text-[#E5C34B] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-[#E5C34B]" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleOpenAts(resume.id)}
+                        className="px-3 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-xs font-semibold text-white hover:text-[#E5C34B] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5 text-[#E5C34B]" />
+                        <span>ATS</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleDownloadPdf(resume)}
+                        className="p-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-[#A1A1A1] hover:text-white cursor-pointer disabled:opacity-50"
+                        title="Download PDF"
+                      >
+                        <Download className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleDuplicate(resume.id)}
+                        className="p-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-[#A1A1A1] hover:text-white cursor-pointer disabled:opacity-50"
+                        title="Duplicate Resume"
+                      >
+                        <Copy className="w-4 h-4" />
+                      </button>
+                      {!resume.is_default && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleSetDefault(resume.id)}
+                          className="px-2.5 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-[11px] font-mono text-[#A1A1A1] hover:text-[#E5C34B] cursor-pointer"
+                        >
+                          Set Default
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setDeleteTarget(resume)}
+                        className="p-2 rounded-xl bg-[#181818] hover:bg-[#251515] border border-transparent hover:border-red-500/30 text-[#888888] hover:text-red-400 cursor-pointer"
+                        title="Delete Resume"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* ── Section 2: ATS-Optimized Resume Templates ── */}
+      {/* Templates Launcher */}
       <div className="bg-[#121212] rounded-2xl border border-[#292929] p-6 shadow-sm">
         <div className="flex items-center justify-between pb-4 border-b border-[#292929] mb-5">
           <div className="flex items-center gap-2.5">
@@ -282,15 +505,17 @@ export default function ResumePage({ user }) {
               <Layers className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Recruiter-Approved ATS Templates</h2>
-              <p className="text-xs text-[#A1A1A1]">Engineered for zero formatting rejections across Workday, Taleo, and Greenhouse</p>
+              <h2 className="text-base font-bold text-white">ATS-Ready Resume Templates</h2>
+              <p className="text-xs text-[#A1A1A1]">
+                Live HTML preview matches ReportLab PDF output section-for-section
+              </p>
             </div>
           </div>
-          <span className="text-xs font-mono text-[#E5C34B]">3 Formats</span>
+          <span className="text-xs font-mono text-[#E5C34B]">3 Templates</span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {templates.map((tpl) => (
+          {TEMPLATES.map((tpl) => (
             <div
               key={tpl.id}
               onClick={() => {
@@ -300,14 +525,9 @@ export default function ResumePage({ user }) {
               className="p-5 rounded-xl bg-[#0B0B0B] border border-[#292929] hover:border-[#E5C34B]/40 transition-all cursor-pointer group flex flex-col justify-between"
             >
               <div>
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#181818] text-[#E5C34B] border border-[#E5C34B]/30">
-                    {tpl.type}
-                  </span>
-                  <span className="text-[10px] font-mono text-emerald-400">
-                    {tpl.atsMatch}
-                  </span>
-                </div>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#181818] text-[#E5C34B] border border-[#E5C34B]/30 inline-block mb-3">
+                  {tpl.type}
+                </span>
                 <h3 className="text-sm font-bold text-white group-hover:text-[#E5C34B] transition-colors">
                   {tpl.name}
                 </h3>
@@ -315,17 +535,15 @@ export default function ResumePage({ user }) {
                   Best for: {tpl.bestFor}
                 </p>
               </div>
-
-              <div className="mt-5 pt-3 border-t border-[#222222] flex items-center justify-between text-xs text-[#E5C34B] font-semibold">
-                <span>Use This Template</span>
-                <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
+              <div className="mt-4 pt-3 border-t border-[#222222] text-xs text-[#E5C34B] font-semibold">
+                Start With Template →
               </div>
             </div>
           ))}
         </div>
       </div>
 
-      {/* ── Modal: Create New Resume ── */}
+      {/* Create From Scratch Modal */}
       <AnimatePresence>
         {showCreateModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
@@ -333,16 +551,17 @@ export default function ResumePage({ user }) {
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              className="w-full max-w-lg bg-[#121212] border border-[#292929] rounded-2xl p-6 shadow-2xl relative"
+              className="w-full max-w-lg bg-[#121212] border border-[#292929] rounded-2xl p-6 shadow-2xl"
             >
               <div className="flex items-center justify-between pb-4 border-b border-[#292929] mb-5">
                 <div className="flex items-center gap-2">
                   <FileCheck className="w-5 h-5 text-[#E5C34B]" />
-                  <h3 className="text-base font-bold text-white">Create New Resume Profile</h3>
+                  <h3 className="text-base font-bold text-white">Create Resume From Scratch</h3>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="p-1 rounded-lg text-[#888888] hover:text-white bg-[#181818] border border-[#292929]"
+                  className="p-1 rounded-lg text-[#888888] hover:text-white bg-[#181818] border border-[#292929] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -351,24 +570,37 @@ export default function ResumePage({ user }) {
               <form onSubmit={handleCreateResume} className="space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider font-mono mb-1.5">
-                    Resume Profile Title
+                    Resume Title
                   </label>
                   <input
                     type="text"
-                    value={newResumeTitle}
-                    onChange={(e) => setNewResumeTitle(e.target.value)}
-                    placeholder="e.g. Associate AI Engineer Resume v3.0"
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="e.g. Associate AI Engineer Resume"
                     required
-                    className="w-full bg-[#0B0B0B] border border-[#292929] focus:border-[#E5C34B] text-white text-sm rounded-xl px-4 py-3 outline-none transition-all"
+                    className="w-full bg-[#0B0B0B] border border-[#292929] focus:border-[#E5C34B] text-white text-sm rounded-xl px-4 py-3 outline-none"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider font-mono mb-1.5">
-                    Select ATS Blueprint Architecture
+                    Target Role (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newTargetRole}
+                    onChange={(e) => setNewTargetRole(e.target.value)}
+                    placeholder="e.g. Full-Stack Developer / Data Analyst"
+                    className="w-full bg-[#0B0B0B] border border-[#292929] focus:border-[#E5C34B] text-white text-sm rounded-xl px-4 py-3 outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider font-mono mb-1.5">
+                    Template Layout
                   </label>
                   <div className="space-y-2">
-                    {templates.map((tpl) => (
+                    {TEMPLATES.map((tpl) => (
                       <div
                         key={tpl.id}
                         onClick={() => setSelectedTemplate(tpl.id)}
@@ -382,9 +614,7 @@ export default function ResumePage({ user }) {
                           <h4 className="text-xs font-bold text-white">{tpl.name}</h4>
                           <p className="text-[11px] text-[#A1A1A1]">{tpl.type}</p>
                         </div>
-                        {selectedTemplate === tpl.id && (
-                          <Check className="w-4 h-4 text-[#E5C34B]" />
-                        )}
+                        {selectedTemplate === tpl.id && <Check className="w-4 h-4 text-[#E5C34B]" />}
                       </div>
                     ))}
                   </div>
@@ -394,15 +624,17 @@ export default function ResumePage({ user }) {
                   <button
                     type="button"
                     onClick={() => setShowCreateModal(false)}
-                    className="px-4 py-2.5 rounded-xl bg-[#181818] text-xs font-semibold text-[#A1A1A1] hover:text-white"
+                    className="px-4 py-2.5 rounded-xl bg-[#181818] text-xs font-semibold text-[#A1A1A1] hover:text-white cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9B43F] to-[#C49E2D] hover:from-[#F0D77A] hover:to-[#D9B43F] text-black font-bold text-xs uppercase tracking-wider"
+                    disabled={creating}
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9B43F] to-[#C49E2D] text-black font-bold text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer disabled:opacity-60"
                   >
-                    Generate Blueprint
+                    {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Create & Open Editor</span>
                   </button>
                 </div>
               </form>
@@ -411,74 +643,89 @@ export default function ResumePage({ user }) {
         )}
       </AnimatePresence>
 
-      {/* ── Modal: Resume Preview ── */}
+      {/* Delete Confirmation Modal */}
       <AnimatePresence>
-        {activePreviewResume && (
+        {deleteTarget && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-2xl bg-[#121212] border border-[#292929] rounded-2xl p-6 shadow-2xl relative max-h-[85vh] overflow-y-auto"
+              className="w-full max-w-md bg-[#121212] border border-red-500/40 rounded-2xl p-6 shadow-2xl space-y-4"
             >
-              <div className="flex items-center justify-between pb-4 border-b border-[#292929] mb-5">
+              <h3 className="text-base font-bold text-white">Confirm Resume Deletion</h3>
+              <p className="text-xs text-[#A1A1A1] leading-relaxed">
+                Are you sure you want to permanently delete <strong className="text-white">&ldquo;{deleteTarget.title}&rdquo;</strong>? This removes the resume and its scoped ATS &amp; skill-gap diagnostics from MongoDB.
+              </p>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-[#181818] text-xs font-semibold text-[#A1A1A1] hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleConfirmDelete}
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Delete Permanently</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Real Document Preview Modal */}
+      <AnimatePresence>
+        {previewResume && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-3xl bg-[#121212] border border-[#292929] rounded-2xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto space-y-4"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-[#292929]">
                 <div>
-                  <h3 className="text-base font-bold text-white">{activePreviewResume.title}</h3>
-                  <p className="text-xs text-[#E5C34B] font-mono">ATS Compatibility: {activePreviewResume.atsScore}%</p>
+                  <h3 className="text-base font-bold text-white">{previewResume.title}</h3>
+                  <p className="text-xs text-[#E5C34B] font-mono">
+                    {typeof previewResume.latest_ats_score === 'number'
+                      ? `ATS Score: ${previewResume.latest_ats_score}/100`
+                      : 'Pending ATS Analysis'}
+                  </p>
                 </div>
                 <button
-                  onClick={() => setActivePreviewResume(null)}
-                  className="p-1 rounded-lg text-[#888888] hover:text-white bg-[#181818] border border-[#292929]"
+                  type="button"
+                  onClick={() => setPreviewResume(null)}
+                  className="p-1.5 rounded-lg bg-[#181818] border border-[#292929] text-[#A1A1A1] hover:text-white cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Rendered Mock Resume Document Preview */}
-              <div className="p-6 rounded-xl bg-white text-black font-sans space-y-4 shadow-inner text-xs leading-relaxed">
-                <div className="border-b border-black pb-2 text-center">
-                  <h2 className="text-base font-extrabold tracking-wide uppercase">{user?.name || 'Admin Student'}</h2>
-                  <p className="text-[11px] text-neutral-700">Kundapura, Karnataka • student@college.edu • +91 98765 43210</p>
-                  <p className="text-[10px] text-neutral-600 font-mono">github.com/adminstudent • linkedin.com/in/adminstudent</p>
-                </div>
+              <ResumePreview resumeData={previewResume.edited_resume} />
 
-                <div>
-                  <h3 className="font-bold uppercase tracking-wider text-[11px] border-b border-neutral-300 pb-0.5 mb-1 text-neutral-900">
-                    Target Objective
-                  </h3>
-                  <p className="text-neutral-800">
-                    Ambitious student specializing in Artificial Intelligence and Cloud engineering from Dr. B. B. Hegde First Grade College, Kundapura. Demonstrated mastery in Python, Machine Learning workflows, and scalable REST API design.
-                  </p>
-                </div>
-
-                <div>
-                  <h3 className="font-bold uppercase tracking-wider text-[11px] border-b border-neutral-300 pb-0.5 mb-1 text-neutral-900">
-                    Core Technical Competencies
-                  </h3>
-                  <p className="text-neutral-800">
-                    <strong>Languages & Frameworks:</strong> Python, FastAPI, React 19, PyTorch, SQL, Docker<br />
-                    <strong>System & Deployment:</strong> RESTful Architectures, Vector Databases, Git, CI/CD Pipelines
-                  </p>
-                </div>
-
-                <div>
-                  <h3 className="font-bold uppercase tracking-wider text-[11px] border-b border-neutral-300 pb-0.5 mb-1 text-neutral-900">
-                    Academic Credentials
-                  </h3>
-                  <p className="text-neutral-800">
-                    <strong>Bachelor of Computer Applications (BCA AI-ML)</strong> — Dr. B. B. Hegde College, Kundapura (CGPA: 8.8 / 10.0, Graduating 2026)
-                  </p>
-                </div>
-              </div>
-
-              <div className="mt-5 pt-4 border-t border-[#292929] flex justify-between items-center">
-                <span className="text-xs text-[#A1A1A1]">Verified Dr. B. B. Hegde Placement Format</span>
+              <div className="pt-3 border-t border-[#292929] flex flex-wrap justify-between items-center gap-3">
                 <button
+                  type="button"
                   onClick={() => {
-                    alert('PDF exported successfully.');
-                    setActivePreviewResume(null);
+                    const target = previewResume;
+                    setPreviewResume(null);
+                    handleOpenEditor(target.id);
                   }}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#D9B43F] to-[#C49E2D] text-black font-bold text-xs uppercase"
+                  className="px-4 py-2 rounded-xl bg-[#181818] border border-[#292929] text-xs font-semibold text-white hover:text-[#E5C34B] cursor-pointer"
+                >
+                  Open in TipTap Editor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadPdf(previewResume)}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#D9B43F] to-[#C49E2D] text-black font-bold text-xs uppercase cursor-pointer"
                 >
                   Download PDF
                 </button>

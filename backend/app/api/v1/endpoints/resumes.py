@@ -1,39 +1,76 @@
 """
 app/api/v1/endpoints/resumes.py
 --------------------------------
-Resume CRUD endpoints — all operations are scoped to the authenticated user.
-  GET    /api/v1/resumes/        — list user's resumes
-  POST   /api/v1/resumes/        — create a resume
-  GET    /api/v1/resumes/{id}    — get one resume
-  PUT    /api/v1/resumes/{id}    — update a resume
-  DELETE /api/v1/resumes/{id}    — delete a resume
+Comprehensive AI-Powered Resume Management, Builder, Parser, ATS & PDF Export endpoints.
+All operations are strictly scoped to the authenticated user (`current_user["_id"]`).
+
+Endpoints:
+  GET    /api/v1/resumes/                   — list authenticated user's resumes
+  POST   /api/v1/resumes/                   — create resume from scratch
+  POST   /api/v1/resumes/upload             — validate, extract (PyMuPDF/docx), normalize, AI parse (for user review)
+  POST   /api/v1/resumes/upload/confirm     — confirm verified upload, save to MongoDB, run ATS + Skill Gap + Job Matching
+  GET    /api/v1/resumes/{id}               — get full resume (original + structured + edited)
+  PUT    /api/v1/resumes/{id}               — update edited_resume (preserves original_resume, original_text, structured_resume_data)
+  DELETE /api/v1/resumes/{id}               — delete resume & scoped analysis records
+  POST   /api/v1/resumes/{id}/duplicate     — duplicate edited resume into a new record
+  POST   /api/v1/resumes/{id}/set-default   — mark resume as default placement profile
+  POST   /api/v1/resumes/{id}/ats-analyze   — run Python ATS analysis & save report
+  GET    /api/v1/resumes/{id}/ats-analysis  — get latest ATS report for resume
+  POST   /api/v1/resumes/{id}/ai-assist     — AI section improvement (before/after preview, never auto-overwrites)
+  POST   /api/v1/resumes/{id}/pipeline      — run ATS + Skill Gap + Job Matching pipeline
+  GET    /api/v1/resumes/{id}/pipeline      — fetch latest pipeline status & results
+  GET    /api/v1/resumes/{id}/download      — export edited_resume as formatted PDF
 """
+from __future__ import annotations
+
+import json
 import logging
+import re
 from datetime import datetime, timezone
-from typing import List
+from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.api.v1.endpoints.auth import get_current_user
 from app.db.mongodb import get_database
-from app.schemas.resume import ResumeCreate, ResumeUpdate, ResumeResponse
+from app.schemas.resume import (
+    AIAssistRequest,
+    AIAssistResponse,
+    ATSAnalysisResponse,
+    ATSAnalyzeRequest,
+    ATSSuggestion,
+    FormattingIssue,
+    OriginalResumeMetadata,
+    PipelineStepStatus,
+    PipelineSummaryResponse,
+    ResumeCreate,
+    ResumeData,
+    ResumeResponse,
+    ResumeUpdate,
+    UploadConfirmRequest,
+    UploadParsePreviewResponse,
+    legacy_sections_to_resume_data,
+)
+from app.services.ai_service import AIGatewayUnavailableError, ai_gateway
+from app.services.ats_scorer import analyze_resume_ats
+from app.services.pdf_generator import generate_resume_pdf
+from app.services.pipeline_service import (
+    execute_post_storage_pipeline,
+    run_job_matching,
+    run_skill_gap_analysis,
+)
+from app.services.resume_parser import (
+    ResumeExtractionError,
+    ResumeValidationError,
+    compute_content_hash,
+    parse_resume_file_pipeline,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/resumes", tags=["Resumes"])
-
-
-def _doc_to_response(doc: dict) -> ResumeResponse:
-    return ResumeResponse(
-        id=str(doc["_id"]),
-        user_id=doc["user_id"],
-        title=doc["title"],
-        sections=doc.get("sections", {}),
-        created_at=doc["created_at"].isoformat(),
-        updated_at=doc["updated_at"].isoformat(),
-    )
 
 
 def _resolve_id(resume_id: str) -> ObjectId:
@@ -41,6 +78,88 @@ def _resolve_id(resume_id: str) -> ObjectId:
         return ObjectId(resume_id)
     except (InvalidId, Exception):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid resume ID.")
+
+
+def _extract_edited_resume_data(doc: dict) -> ResumeData:
+    if doc.get("edited_resume"):
+        return ResumeData.model_validate(doc["edited_resume"])
+    if doc.get("structured_resume_data"):
+        return ResumeData.model_validate(doc["structured_resume_data"])
+    return legacy_sections_to_resume_data(doc.get("sections") or {})
+
+
+def _doc_to_response(doc: dict) -> ResumeResponse:
+    edited = _extract_edited_resume_data(doc)
+    structured_raw = doc.get("structured_resume_data")
+    structured = ResumeData.model_validate(structured_raw) if structured_raw else None
+
+    raw_steps = doc.get("processing_steps") or {}
+    parsed_steps: Dict[str, PipelineStepStatus] = {}
+    for k, v in raw_steps.items():
+        if isinstance(v, dict):
+            parsed_steps[k] = PipelineStepStatus.model_validate(v)
+
+    created_at = doc.get("created_at")
+    updated_at = doc.get("updated_at")
+    return ResumeResponse(
+        id=str(doc["_id"]),
+        user_id=doc["user_id"],
+        title=doc["title"],
+        target_role=doc.get("target_role", ""),
+        version=doc.get("version", "v1.0"),
+        is_default=bool(doc.get("is_default", False)),
+        source_type=doc.get("source_type", "created"),
+        processing_status=doc.get("processing_status", "completed"),
+        processing_steps=parsed_steps,
+        content_hash=doc.get("content_hash", ""),
+        original_resume=doc.get("original_resume") or {},
+        original_text=doc.get("original_text", ""),
+        structured_resume_data=structured,
+        edited_resume=edited,
+        latest_ats_score=doc.get("latest_ats_score"),
+        created_at=created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at),
+        updated_at=updated_at.isoformat() if hasattr(updated_at, "isoformat") else str(updated_at),
+    )
+
+
+def _ats_doc_to_response(doc: dict) -> ATSAnalysisResponse:
+    created_at = doc.get("created_at")
+    return ATSAnalysisResponse(
+        id=str(doc["_id"]),
+        resume_id=doc["resume_id"],
+        user_id=doc["user_id"],
+        overall_score=int(doc.get("overall_score", 0)),
+        breakdown=doc.get("breakdown")
+        or {
+            "completeness": 0,
+            "keyword_match": doc.get("keyword_score", 0),
+            "skills_depth": 0,
+            "impact_metrics": doc.get("impact_score", 0),
+            "formatting": doc.get("formatting_score", 0),
+        },
+        matched_keywords=doc.get("matched_keywords") or [],
+        missing_keywords=doc.get("missing_keywords") or [],
+        skills_analysis=doc.get("skills_analysis") or {"verified_in_context": [], "listed_only": []},
+        formatting_issues=[
+            FormattingIssue.model_validate(i) for i in (doc.get("formatting_issues") or [])
+        ],
+        strengths=doc.get("strengths") or [],
+        improvement_suggestions=[
+            ATSSuggestion.model_validate(s) for s in (doc.get("suggested_improvements") or [])
+        ],
+        target_role_used=doc.get("target_role_used", ""),
+        metrics=doc.get("metrics") or {},
+        created_at=created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at),
+    )
+
+
+async def _get_owned_resume_doc(
+    db: AsyncIOMotorDatabase, resume_id: str, user_id: str
+) -> dict:
+    doc = await db.resumes.find_one({"_id": _resolve_id(resume_id), "user_id": user_id})
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
+    return doc
 
 
 # ── GET / (list) ───────────────────────────────────────────────────────────────
@@ -51,11 +170,11 @@ async def list_resumes(
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     user_id = str(current_user["_id"])
-    cursor = db.resumes.find({"user_id": user_id}).sort("updated_at", -1)
+    cursor = db.resumes.find({"user_id": user_id}).sort([("is_default", -1), ("updated_at", -1)])
     return [_doc_to_response(doc) async for doc in cursor]
 
 
-# ── POST / (create) ────────────────────────────────────────────────────────────
+# ── POST / (create from scratch) ───────────────────────────────────────────────
 
 @router.post("/", response_model=ResumeResponse, status_code=status.HTTP_201_CREATED)
 async def create_resume(
@@ -63,18 +182,227 @@ async def create_resume(
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
+    user_id = str(current_user["_id"])
     now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+
+    if payload.resume_data is not None:
+        canonical = payload.resume_data
+    elif payload.sections is not None:
+        canonical = legacy_sections_to_resume_data(payload.sections)
+    else:
+        canonical = ResumeData()
+
+    canonical_dict = canonical.model_dump()
+    # Compute hash to guard against accidental duplicate form double-submissions
+    payload_fingerprint = json.dumps({"title": payload.title.strip().lower(), "data": canonical_dict}, sort_keys=True)
+    content_hash = compute_content_hash(payload_fingerprint)
+
+    duplicate = await db.resumes.find_one({"user_id": user_id, "content_hash": content_hash})
+    if duplicate:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An identical resume with this title and content already exists.",
+        )
+
+    existing_count = await db.resumes.count_documents({"user_id": user_id})
+    is_default = payload.is_default or (existing_count == 0)
+    if is_default:
+        await db.resumes.update_many({"user_id": user_id}, {"$set": {"is_default": False}})
+
+    # Compute initial real Python ATS score
+    steps = {
+        "mongodb_storage": PipelineStepStatus(
+            status="completed", detail="Created from scratch in MongoDB.", timestamp=now_iso
+        )
+    }
+
     doc = {
-        "user_id": str(current_user["_id"]),
-        "title": payload.title,
-        "sections": payload.sections.model_dump(),
+        "user_id": user_id,
+        "title": payload.title.strip(),
+        "target_role": payload.target_role.strip(),
+        "version": "v1.0",
+        "is_default": is_default,
+        "source_type": "created",
+        "processing_status": "completed",
+        "processing_steps": {k: v.model_dump() for k, v in steps.items()},
+        "content_hash": content_hash,
+        "original_resume": {
+            "source_type": "created",
+            "created_at": now_iso,
+            "snapshot_data": canonical_dict,
+        },
+        "original_text": "",
+        "structured_resume_data": canonical_dict,
+        "edited_resume": canonical_dict,
+        "latest_ats_score": None,
         "created_at": now,
         "updated_at": now,
     }
     result = await db.resumes.insert_one(doc)
-    doc["_id"] = result.inserted_id
-    logger.info("Resume created: %s for user %s", result.inserted_id, doc["user_id"])
-    return _doc_to_response(doc)
+    resume_id = str(result.inserted_id)
+
+    # Run real ATS, Skill Gap & Job Matching pipeline
+    await execute_post_storage_pipeline(
+        db=db,
+        user_id=user_id,
+        resume_id=resume_id,
+        resume_data=canonical,
+        target_role=payload.target_role.strip(),
+        existing_steps=steps,
+    )
+
+    saved_doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    logger.info("Created resume %s for user %s", resume_id, user_id)
+    return _doc_to_response(saved_doc)
+
+
+# ── POST /upload (extract & AI parse for user review) ──────────────────────────
+
+@router.post("/upload", response_model=UploadParsePreviewResponse)
+async def upload_and_parse_resume(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(None),
+    target_role: Optional[str] = Form(""),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """
+    Pipeline Stage 1-6:
+      Upload -> Validation -> Extraction (PyMuPDF/python-docx) -> Normalization
+      -> AI Parsing (Gemini->Groq->OpenRouter) -> Pydantic Validation.
+    Returns structured JSON + normalized text for user verification BEFORE saving to MongoDB.
+    """
+    user_id = str(current_user["_id"])
+    file_bytes = await file.read()
+
+    try:
+        parsed = await parse_resume_file_pipeline(
+            filename=file.filename or "",
+            content_type=file.content_type,
+            file_bytes=file_bytes,
+            gateway=ai_gateway,
+        )
+    except ResumeValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except ResumeExtractionError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    # Check if user already uploaded identical content
+    dup = await db.resumes.find_one({"user_id": user_id, "content_hash": parsed["content_hash"]})
+    duplicate_id = str(dup["_id"]) if dup else None
+    if dup:
+        parsed["warnings"].append(
+            f"A resume with identical extracted text ('{dup.get('title')}') is already in your portfolio."
+        )
+
+    base_name = (file.filename or "Uploaded Resume").rsplit(".", 1)[0].replace("_", " ").replace("-", " ").strip()
+    suggested_title = (title or base_name or "Uploaded Resume")[:180]
+
+    original_meta = OriginalResumeMetadata(
+        source_type="uploaded",
+        filename=file.filename,
+        content_type=file.content_type,
+        file_size_bytes=len(file_bytes),
+        uploaded_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+    return UploadParsePreviewResponse(
+        suggested_title=suggested_title,
+        target_role=(target_role or "").strip(),
+        original_resume=original_meta,
+        original_text=parsed["original_text"],
+        structured_resume_data=parsed["structured_resume_data"],
+        content_hash=parsed["content_hash"],
+        ai_provider_used=parsed["ai_provider_used"],
+        ai_fallback_used=parsed["ai_fallback_used"],
+        warnings=parsed["warnings"],
+        processing_steps=parsed["processing_steps"],
+        duplicate_existing_id=duplicate_id,
+    )
+
+
+# ── POST /upload/confirm (finalize reviewed upload & run pipeline) ─────────────
+
+@router.post("/upload/confirm", response_model=ResumeResponse, status_code=status.HTTP_201_CREATED)
+async def confirm_uploaded_resume(
+    payload: UploadConfirmRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """
+    Pipeline Stage 7-11:
+      User Review Verified -> MongoDB Storage -> ATS Analysis -> Skill Gap Analysis -> Job Matching.
+    """
+    user_id = str(current_user["_id"])
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+
+    # Prevent duplicate resume uploads for the same user
+    if payload.content_hash:
+        duplicate = await db.resumes.find_one(
+            {"user_id": user_id, "content_hash": payload.content_hash}
+        )
+        if duplicate:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Duplicate resume detected: '{duplicate.get('title')}' already contains this uploaded document.",
+            )
+
+    existing_count = await db.resumes.count_documents({"user_id": user_id})
+    is_default = payload.is_default or (existing_count == 0)
+    if is_default:
+        await db.resumes.update_many({"user_id": user_id}, {"$set": {"is_default": False}})
+
+    steps = dict(payload.processing_steps)
+    steps["user_review"] = PipelineStepStatus(
+        status="completed", detail="User reviewed and verified extracted data.", timestamp=now_iso
+    )
+    steps["mongodb_storage"] = PipelineStepStatus(
+        status="completed", detail="Stored original_text, structured_resume_data, and edited_resume.", timestamp=now_iso
+    )
+
+    structured_dict = payload.structured_resume_data.model_dump()
+    edited_dict = payload.edited_resume.model_dump()
+    original_meta_dict = payload.original_resume.model_dump()
+    original_meta_dict["snapshot_data"] = structured_dict
+
+    doc = {
+        "user_id": user_id,
+        "title": payload.title.strip(),
+        "target_role": payload.target_role.strip(),
+        "version": "v1.0",
+        "is_default": is_default,
+        "source_type": "uploaded",
+        "processing_status": "reviewed",
+        "processing_steps": {k: v.model_dump() for k, v in steps.items()},
+        "content_hash": payload.content_hash,
+        "original_resume": original_meta_dict,
+        "original_text": payload.original_text,
+        "structured_resume_data": structured_dict,
+        "edited_resume": edited_dict,
+        "latest_ats_score": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    result = await db.resumes.insert_one(doc)
+    resume_id = str(result.inserted_id)
+
+    if payload.run_ats_and_matching:
+        await execute_post_storage_pipeline(
+            db=db,
+            user_id=user_id,
+            resume_id=resume_id,
+            resume_data=payload.edited_resume,
+            target_role=payload.target_role.strip(),
+            original_text=payload.original_text,
+            existing_steps=steps,
+        )
+
+    saved_doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    logger.info("Confirmed uploaded resume %s for user %s", resume_id, user_id)
+    return _doc_to_response(saved_doc)
 
 
 # ── GET /{id} ──────────────────────────────────────────────────────────────────
@@ -85,13 +413,11 @@ async def get_resume(
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    doc = await db.resumes.find_one({"_id": _resolve_id(resume_id), "user_id": str(current_user["_id"])})
-    if not doc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
+    doc = await _get_owned_resume_doc(db, resume_id, str(current_user["_id"]))
     return _doc_to_response(doc)
 
 
-# ── PUT /{id} ──────────────────────────────────────────────────────────────────
+# ── PUT /{id} (update edited_resume only — never overwrites original fields) ──
 
 @router.put("/{resume_id}", response_model=ResumeResponse)
 async def update_resume(
@@ -100,14 +426,31 @@ async def update_resume(
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    updates: dict = {"updated_at": datetime.now(timezone.utc)}
+    user_id = str(current_user["_id"])
+    existing = await _get_owned_resume_doc(db, resume_id, user_id)
+
+    updates: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
     if payload.title is not None:
-        updates["title"] = payload.title
-    if payload.sections is not None:
-        updates["sections"] = payload.sections.model_dump()
+        updates["title"] = payload.title.strip()
+    if payload.target_role is not None:
+        updates["target_role"] = payload.target_role.strip()
+    if payload.version is not None:
+        updates["version"] = payload.version.strip()
+
+    if payload.edited_resume is not None:
+        updates["edited_resume"] = payload.edited_resume.model_dump()
+    elif payload.sections is not None:
+        updates["edited_resume"] = legacy_sections_to_resume_data(payload.sections).model_dump()
+
+    # Bump patch version automatically if caller didn't override version
+    if payload.version is None and payload.edited_resume is not None:
+        curr_ver = str(existing.get("version") or "v1.0")
+        m = re.match(r"^v?(\d+)\.(\d+)$", curr_ver)
+        if m:
+            updates["version"] = f"v{m.group(1)}.{int(m.group(2)) + 1}"
 
     result = await db.resumes.find_one_and_update(
-        {"_id": _resolve_id(resume_id), "user_id": str(current_user["_id"])},
+        {"_id": _resolve_id(resume_id), "user_id": user_id},
         {"$set": updates},
         return_document=True,
     )
@@ -124,8 +467,297 @@ async def delete_resume(
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    result = await db.resumes.delete_one(
-        {"_id": _resolve_id(resume_id), "user_id": str(current_user["_id"])}
-    )
+    user_id = str(current_user["_id"])
+    oid = _resolve_id(resume_id)
+    result = await db.resumes.delete_one({"_id": oid, "user_id": user_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
+
+    # Clean up scoped derived analyses
+    await db.ats_analysis.delete_many({"resume_id": resume_id, "user_id": user_id})
+    await db.skill_gaps.delete_many({"resume_id": resume_id, "user_id": user_id})
+
+
+# ── POST /{id}/duplicate ───────────────────────────────────────────────────────
+
+@router.post("/{resume_id}/duplicate", response_model=ResumeResponse, status_code=status.HTTP_201_CREATED)
+async def duplicate_resume(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    source = await _get_owned_resume_doc(db, resume_id, user_id)
+    edited_data = _extract_edited_resume_data(source)
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+
+    new_title = f"{source.get('title', 'Resume')} (Copy)"[:180]
+    copy_hash = compute_content_hash(f"{new_title}:{now_iso}:{resume_id}")
+
+    doc = {
+        "user_id": user_id,
+        "title": new_title,
+        "target_role": source.get("target_role", ""),
+        "version": "v1.0",
+        "is_default": False,
+        "source_type": "duplicated",
+        "processing_status": "completed",
+        "processing_steps": {
+            "mongodb_storage": PipelineStepStatus(
+                status="completed", detail=f"Duplicated from resume {resume_id}.", timestamp=now_iso
+            ).model_dump()
+        },
+        "content_hash": copy_hash,
+        "original_resume": {
+            "source_type": "duplicated",
+            "duplicated_from_id": resume_id,
+            "created_at": now_iso,
+            "snapshot_data": edited_data.model_dump(),
+        },
+        "original_text": source.get("original_text", ""),
+        "structured_resume_data": source.get("structured_resume_data") or edited_data.model_dump(),
+        "edited_resume": edited_data.model_dump(),
+        "latest_ats_score": source.get("latest_ats_score"),
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await db.resumes.insert_one(doc)
+    saved = await _get_owned_resume_doc(db, str(res.inserted_id), user_id)
+    return _doc_to_response(saved)
+
+
+# ── POST /{id}/set-default ─────────────────────────────────────────────────────
+
+@router.post("/{resume_id}/set-default", response_model=ResumeResponse)
+async def set_default_resume(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    await _get_owned_resume_doc(db, resume_id, user_id)
+
+    await db.resumes.update_many({"user_id": user_id}, {"$set": {"is_default": False}})
+    updated = await db.resumes.find_one_and_update(
+        {"_id": _resolve_id(resume_id), "user_id": user_id},
+        {"$set": {"is_default": True, "updated_at": datetime.now(timezone.utc)}},
+        return_document=True,
+    )
+    return _doc_to_response(updated)
+
+
+# ── POST /{id}/ats-analyze & GET /{id}/ats-analysis ───────────────────────────
+
+@router.post("/{resume_id}/ats-analyze", response_model=ATSAnalysisResponse)
+async def run_ats_analysis(
+    resume_id: str,
+    payload: Optional[ATSAnalyzeRequest] = None,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    edited_data = _extract_edited_resume_data(doc)
+
+    target_role = (payload.target_role if payload and payload.target_role is not None else doc.get("target_role", ""))
+    job_description = payload.job_description if payload else None
+
+    summary = await execute_post_storage_pipeline(
+        db=db,
+        user_id=user_id,
+        resume_id=resume_id,
+        resume_data=edited_data,
+        target_role=target_role,
+        original_text=doc.get("original_text", ""),
+        job_description=job_description,
+        existing_steps={
+            k: PipelineStepStatus.model_validate(v)
+            for k, v in (doc.get("processing_steps") or {}).items()
+            if isinstance(v, dict)
+        },
+    )
+    if summary.ats_analysis is None:
+        raise HTTPException(status_code=500, detail="ATS analysis failed to produce a result.")
+    return summary.ats_analysis
+
+
+@router.get("/{resume_id}/ats-analysis", response_model=Optional[ATSAnalysisResponse])
+async def get_latest_ats_analysis(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    await _get_owned_resume_doc(db, resume_id, user_id)
+    ats_doc = await db.ats_analysis.find_one(
+        {"resume_id": resume_id, "user_id": user_id},
+        sort=[("created_at", -1)],
+    )
+    if not ats_doc:
+        return None
+    return _ats_doc_to_response(ats_doc)
+
+
+# ── POST /{id}/ai-assist (Before/After Section Improvement) ───────────────────
+
+_AI_ASSIST_SYSTEM_PROMPT = """You are an ethical, ATS-focused Career & Resume Writing Assistant.
+Improve ONLY the provided resume section text according to the user's instruction.
+
+STRICT RULES:
+1. NEVER invent companies, dates, degrees, tools, percentages, user counts, or achievements that were not present in the original content.
+2. If you suggest adding a metric, use a clearly marked placeholder like [X%] or only keep metrics already supplied by the user — do NOT fabricate numbers.
+3. Return valid JSON ONLY with keys:
+{
+  "suggested_content": "<HTML formatted with <p> and/or <ul><li><p>...</p></li></ul> ready for TipTap editor>",
+  "rationale": "<1-2 concise sentences explaining why this phrasing improves ATS clarity and impact>"
+}"""
+
+
+@router.post("/{resume_id}/ai-assist", response_model=AIAssistResponse)
+async def ai_improve_resume_section(
+    resume_id: str,
+    payload: AIAssistRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """
+    Uses Gemini -> Groq -> OpenRouter to suggest improvements for a single resume section.
+    Returns before/after comparison; NEVER automatically overwrites database content.
+    """
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    effective_role = payload.target_role or doc.get("target_role") or "Software / Technology Candidate"
+
+    user_prompt = (
+        f"SECTION TYPE: {payload.section_type}\n"
+        f"TARGET ROLE: {effective_role}\n"
+        f"INSTRUCTION: {payload.instruction}\n\n"
+        f"ORIGINAL CONTENT:\n{payload.content}"
+    )
+
+    try:
+        raw_json, ai_res = await ai_gateway.generate_json(
+            system_prompt=_AI_ASSIST_SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+        )
+    except AIGatewayUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "AI Resume Assistant is temporarily unavailable because no AI provider "
+                "(Gemini, Groq, or OpenRouter) succeeded. Your resume content was not altered. "
+                f"Details: {exc}"
+            ),
+        )
+
+    suggested = str(raw_json.get("suggested_content") or "").strip()
+    rationale = str(raw_json.get("rationale") or "Refined phrasing for clarity and ATS strength.").strip()
+
+    if not suggested:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="AI provider returned an empty suggestion. Original content preserved.",
+        )
+
+    return AIAssistResponse(
+        section_type=payload.section_type,
+        item_id=payload.item_id,
+        original_content=payload.content,
+        suggested_content=suggested,
+        rationale=rationale,
+        provider_used=f"{ai_res.provider} ({ai_res.model})",
+    )
+
+
+# ── GET & POST /{id}/pipeline (ATS + Skill Gap + Job Matching) ────────────────
+
+@router.post("/{resume_id}/pipeline", response_model=PipelineSummaryResponse)
+async def run_full_resume_pipeline(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    edited_data = _extract_edited_resume_data(doc)
+    existing_steps = {
+        k: PipelineStepStatus.model_validate(v)
+        for k, v in (doc.get("processing_steps") or {}).items()
+        if isinstance(v, dict)
+    }
+    return await execute_post_storage_pipeline(
+        db=db,
+        user_id=user_id,
+        resume_id=resume_id,
+        resume_data=edited_data,
+        target_role=doc.get("target_role", ""),
+        original_text=doc.get("original_text", ""),
+        existing_steps=existing_steps,
+    )
+
+
+@router.get("/{resume_id}/pipeline", response_model=PipelineSummaryResponse)
+async def get_resume_pipeline_summary(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    edited_data = _extract_edited_resume_data(doc)
+
+    ats_doc = await db.ats_analysis.find_one(
+        {"resume_id": resume_id, "user_id": user_id},
+        sort=[("created_at", -1)],
+    )
+    ats_res = _ats_doc_to_response(ats_doc) if ats_doc else None
+
+    skill_gap = await run_skill_gap_analysis(
+        db=db,
+        user_id=user_id,
+        resume_id=resume_id,
+        resume_data=edited_data,
+        target_role=doc.get("target_role", ""),
+    )
+    matched_jobs = await run_job_matching(db=db, resume_data=edited_data)
+
+    raw_steps = doc.get("processing_steps") or {}
+    parsed_steps = {
+        k: PipelineStepStatus.model_validate(v)
+        for k, v in raw_steps.items()
+        if isinstance(v, dict)
+    }
+
+    return PipelineSummaryResponse(
+        resume_id=resume_id,
+        ats_analysis=ats_res,
+        skill_gap=skill_gap,
+        matched_jobs=matched_jobs,
+        processing_steps=parsed_steps,
+    )
+
+
+# ── GET /{id}/download (PDF Export) ───────────────────────────────────────────
+
+@router.get("/{resume_id}/download")
+async def download_resume_pdf(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    edited_data = _extract_edited_resume_data(doc)
+
+    pdf_bytes = generate_resume_pdf(edited_data)
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", doc.get("title") or "resume").strip("_") or "resume"
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
