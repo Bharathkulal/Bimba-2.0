@@ -17,7 +17,12 @@ import {
   AlertCircle,
   Loader2,
 } from 'lucide-react';
-import { loginWithBackend, registerWithBackend, saveSession } from '../config/authConfig';
+import {
+  DEMO_CREDENTIALS,
+  loginWithBackend,
+  registerWithBackend,
+  saveSession,
+} from '../config/authConfig';
 
 export default function LoginPage({ onBackToHome, onLoginSuccess }) {
   const [mode, setMode] = useState('login'); // 'login' | 'register'
@@ -31,6 +36,13 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
 
   const switchMode = (nextMode) => {
     setMode(nextMode);
+    setErrorMessage('');
+  };
+
+  const handleFillDemo = () => {
+    setMode('login');
+    setEmail(DEMO_CREDENTIALS.username);
+    setPassword(DEMO_CREDENTIALS.password);
     setErrorMessage('');
   };
 
@@ -224,6 +236,23 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
                   </p>
                 </div>
 
+                {/* Demo Credentials Helper Bar */}
+                {mode === 'login' && (
+                  <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#181818] border border-[#292929] mb-4 text-xs">
+                    <div className="text-[11px] text-[#A1A1A1]">
+                      Demo: <span className="text-[#D9B43F] font-semibold">{DEMO_CREDENTIALS.username}</span> /{' '}
+                      <span className="text-[#D9B43F] font-semibold">{DEMO_CREDENTIALS.password}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleFillDemo}
+                      className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#D9B43F] hover:text-[#F0D77A] px-2.5 py-1 rounded bg-[#121212] border border-[#292929] hover:border-[#D9B43F]/40 transition-colors cursor-pointer"
+                    >
+                      Auto Fill
+                    </button>
+                  </div>
+                )}
+
                 {/* Error Banner */}
                 <AnimatePresence>
                   {errorMessage && (
@@ -266,20 +295,20 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-300 mb-1.5 font-mono uppercase tracking-wider">
-                      EMAIL ADDRESS
+                      {mode === 'register' ? 'EMAIL ADDRESS' : 'USERNAME OR EMAIL'}
                     </label>
                     <div className="relative">
                       <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#A1A1A1]">
                         <Mail className="w-4 h-4" />
                       </div>
                       <input
-                        type="email"
+                        type={mode === 'register' ? 'email' : 'text'}
                         value={email}
                         onChange={(e) => {
                           setEmail(e.target.value);
                           if (errorMessage) setErrorMessage('');
                         }}
-                        placeholder="student@college.edu"
+                        placeholder={mode === 'register' ? 'student@college.edu' : 'admin or student@college.edu'}
                         required
                         className="w-full bg-[#0B0B0B] border border-[#292929] focus:border-[#D9B43F] focus:ring-1 focus:ring-[#D9B43F]/40 text-white placeholder-[#555555] text-sm rounded-xl pl-10 pr-4 py-3 transition-all duration-200 outline-none"
                       />
