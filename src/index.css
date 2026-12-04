@@ -2,21 +2,22 @@
 
 @layer base {
   :root {
-    --bg-main: #080808;
-    --bg-card: #121212;
-    --bg-secondary: #181818;
-    --gold-primary: #D9B43F;
-    --gold-secondary: #F0D77A;
+    --bg-main: #0B0B0B;
+    --bg-secondary: #151515;
+    --bg-card: #191919;
+    --gold-primary: #D6B46A;
+    --gold-secondary: #E4C680;
     --text-primary: #FFFFFF;
-    --text-secondary: #A1A1A1;
-    --border: #292929;
+    --text-secondary: #A0A0A0;
+    --border: #262626;
     --input-bg: #0B0B0B;
   }
 
   html {
     font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background-color: #080808;
+    background-color: #0B0B0B;
     color: #FFFFFF;
+    overflow-x: hidden;
   }
 }
 

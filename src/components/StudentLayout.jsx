@@ -10,7 +10,7 @@ export default function StudentLayout({
   onLogout,
 }) {
   return (
-    <div className="min-h-screen bg-[#080808] text-white flex flex-col selection:bg-[#E5C34B] selection:text-black relative">
+    <div className="min-h-screen bg-[#0B0B0B] text-white flex flex-col selection:bg-[#D6B46A] selection:text-black relative overflow-x-hidden">
       {/* ── Top Navigation Bar (Desktop Nav + Mobile Context) ── */}
       <StudentNavbar
         user={user}

@@ -79,4 +79,15 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
     )
     await db.notifications.create_index([("created_at", DESCENDING)], name="idx_notifications_created_at")
 
+    # ── ai_conversations & saved_jobs ────────────────────────────────
+    await db.ai_conversations.create_index(
+        [("user_id", ASCENDING), ("updated_at", DESCENDING)],
+        name="idx_ai_conv_user_updated"
+    )
+    await db.saved_jobs.create_index(
+        [("user_id", ASCENDING), ("job_id", ASCENDING)],
+        unique=True,
+        name="idx_saved_jobs_user_job"
+    )
+
     logger.info("✅ All database indexes created successfully.")

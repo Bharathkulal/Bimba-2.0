@@ -1,357 +1,438 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Briefcase,
+  BriefcaseBusiness,
   Search,
-  Filter,
-  ArrowUpRight,
-  CheckCircle2,
-  Clock,
-  Building2,
   MapPin,
-  Calendar,
+  Bookmark,
+  ExternalLink,
+  CheckCircle2,
+  RefreshCw,
+  Loader2,
+  AlertCircle,
   X,
-  FileCheck,
-  ChevronRight,
-  TrendingUp,
+  ArrowUpRight,
 } from 'lucide-react';
+import { jobsApi } from '../services/careerApi';
 
-export default function JobsPage({ user }) {
+export default function JobsPage() {
+  const [jobs, setJobs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState('');
+  const [syncNotice, setSyncNotice] = useState('');
+
+  // Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterType, setFilterType] = useState('all'); // 'all' | 'recommended' | 'internship' | 'applied'
+  const [locationFilter, setLocationFilter] = useState('');
+  const [categoryTab, setCategoryTab] = useState('all'); // 'all' | 'Full-Time' | 'Internship' | 'saved' | 'applied'
+  const [workMode, setWorkMode] = useState('all'); // 'all' | 'Remote' | 'Hybrid' | 'On-site'
+
   const [selectedJob, setSelectedJob] = useState(null);
+  const [busyJobId, setBusyJobId] = useState(null);
 
-  const jobsList = [
-    {
-      id: 1,
-      company: 'Infosys',
-      role: 'Associate AI Engineer',
-      location: 'Campus Drive • Bangalore',
-      type: 'Full-Time',
-      stipend: '₹5.5 - 7.2 LPA',
-      matchScore: 96,
-      skills: ['Python', 'FastAPI', 'React', 'PyTorch'],
-      deadline: 'Nov 30, 2026',
-      status: 'Recommended',
-      applied: true,
-      applicationStatus: 'Shortlisted for Technical Panel',
-      description:
-        'Infosys is hiring Associate AI Engineers from the Dr. B. B. Hegde 2026 graduating batch. You will work on production LLM agents, automated enterprise pipelines, and intelligent API integrations.',
-      responsibilities: [
-        'Design and deploy scalable machine learning services using Python & FastAPI.',
-        'Integrate modern vector databases and neural retrieval models.',
-        'Collaborate with cloud architects to containerize AI microservices with Docker.',
-      ],
-      qualifications: 'BCA / B.Sc (Computer Science / AI) with minimum 65% aggregate.',
-    },
-    {
-      id: 2,
-      company: 'Wipro Technologies',
-      role: 'Cloud & AI Solutions Intern',
-      location: 'Hybrid • Mangalore / Bangalore',
-      type: '6-Month Internship',
-      stipend: '₹25,000 / month',
-      matchScore: 92,
-      skills: ['Python', 'Docker', 'REST APIs', 'SQL'],
-      deadline: 'Dec 04, 2026',
-      status: 'New Drive',
-      applied: true,
-      applicationStatus: 'Assessment Window Opens Dec 12',
-      description:
-        '6-month pre-placement internship with direct conversion based on performance. Gain hands-on exposure to cloud infrastructure, container orchestration, and client service automation.',
-      responsibilities: [
-        'Implement automated tests for microservice backends.',
-        'Optimize relational and NoSQL database query latency.',
-        'Assist senior DevOps engineers in cloud delivery pipelines.',
-      ],
-      qualifications: 'Final-year student with active demonstrated projects on GitHub.',
-    },
-    {
-      id: 3,
-      company: 'Cognitive Labs',
-      role: 'Junior Machine Learning Developer',
-      location: 'Remote Placement',
-      type: 'Full-Time',
-      stipend: '₹6.0 - 8.5 LPA',
-      matchScore: 90,
-      skills: ['Machine Learning', 'NLP', 'Vector DB', 'FastAPI'],
-      deadline: 'Dec 10, 2026',
-      status: 'Verified Partner',
-      applied: false,
-      applicationStatus: null,
-      description:
-        'Cognitive Labs is an AI-first venture building deep cognitive automation for healthcare and enterprise logistics. Join an agile technical squad solving NLP and tabular predictive tasks.',
-      responsibilities: [
-        'Build feature engineering pipelines and evaluate model metrics against ground truth.',
-        'Fine-tune state-of-the-art foundation models for domain-specific workflows.',
-        'Write clean, modular, and unit-tested Python packages.',
-      ],
-      qualifications: 'Strong algorithmic reasoning and project portfolio in PyTorch or TensorFlow.',
-    },
-    {
-      id: 4,
-      company: 'TechCorp Global',
-      role: 'Data Analyst & Automation Associate',
-      location: 'Campus Visit • Kundapura',
-      type: 'Full-Time',
-      stipend: '₹4.8 - 6.0 LPA',
-      matchScore: 88,
-      skills: ['SQL', 'Python', 'PowerBI', 'Data Cleaning'],
-      deadline: 'Dec 15, 2026',
-      status: 'Campus Drive',
-      applied: false,
-      applicationStatus: null,
-      description:
-        'TechCorp Global visits Dr. B. B. Hegde First Grade College for on-campus written test and technical interviews. Candidates will assist international analytics clients.',
-      responsibilities: [
-        'Extract, transform, and load datasets from multiple transactional SQL stores.',
-        'Build interactive business intelligence dashboards.',
-        'Identify data anomalies and automate monthly reporting cadences.',
-      ],
-      qualifications: 'Graduating batch 2026 with strong analytical and communication skills.',
-    },
-  ];
+  const loadJobs = async (autoSync = true) => {
+    setLoading(true);
+    setError('');
+    try {
+      const params = {
+        q: searchQuery.trim() || undefined,
+        location: locationFilter.trim() || undefined,
+        workMode,
+        jobType: categoryTab === 'Full-Time' || categoryTab === 'Internship' ? categoryTab : 'all',
+        savedOnly: categoryTab === 'saved',
+        appliedOnly: categoryTab === 'applied',
+        autoSync,
+      };
+      const list = await jobsApi.listJobs(params);
+      setJobs(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setError(err.message || 'Failed to load jobs.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
-  const filteredJobs = jobsList.filter((job) => {
-    const matchesSearch =
-      job.role.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      job.company.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      job.skills.some((s) => s.toLowerCase().includes(searchQuery.toLowerCase()));
+  useEffect(() => {
+    loadJobs(true);
+  }, [categoryTab, workMode]);
 
-    if (!matchesSearch) return false;
+  const handleSyncLive = async () => {
+    setSyncing(true);
+    setError('');
+    setSyncNotice('');
+    try {
+      const res = await jobsApi.syncLiveJobs();
+      setSyncNotice(
+        `Synced ${res.fetched_count} live openings (${res.upserted_count} new) from ${res.sources_succeeded.join(', ')}.`
+      );
+      await loadJobs(false);
+    } catch (err) {
+      setError(err.message || 'Could not sync live jobs.');
+    } finally {
+      setSyncing(false);
+    }
+  };
 
-    if (filterType === 'recommended') return job.matchScore >= 90;
-    if (filterType === 'internship') return job.type.includes('Internship');
-    if (filterType === 'applied') return job.applied;
-    return true;
-  });
+  const handleToggleSave = async (job) => {
+    setBusyJobId(job.id);
+    try {
+      if (job.is_saved) {
+        await jobsApi.unsaveJob(job.id);
+      } else {
+        await jobsApi.saveJob(job.id);
+      }
+      setJobs((prev) =>
+        prev.map((j) => (j.id === job.id ? { ...j, is_saved: !job.is_saved } : j))
+      );
+      if (selectedJob?.id === job.id) {
+        setSelectedJob((prev) => (prev ? { ...prev, is_saved: !job.is_saved } : null));
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to update saved state.');
+    } finally {
+      setBusyJobId(null);
+    }
+  };
 
-  const appliedJobs = jobsList.filter((j) => j.applied);
+  const handleTrackApplication = async (job) => {
+    setBusyJobId(job.id);
+    try {
+      await jobsApi.applyToJob(job.id, {});
+      setJobs((prev) =>
+        prev.map((j) =>
+          j.id === job.id ? { ...j, is_applied: true, application_status: 'Applied' } : j
+        )
+      );
+      if (selectedJob?.id === job.id) {
+        setSelectedJob((prev) =>
+          prev ? { ...prev, is_applied: true, application_status: 'Applied' } : null
+        );
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to track application.');
+    } finally {
+      setBusyJobId(null);
+    }
+  };
 
   return (
-    <div className="space-y-8">
-      {/* ── Page Header ── */}
-      <div className="relative rounded-2xl bg-gradient-to-r from-[#121212] via-[#161616] to-[#121212] border border-[#292929] p-6 sm:p-8 overflow-hidden shadow-xl">
-        <div className="absolute top-0 right-0 w-80 h-full bg-[#E5C34B]/5 blur-3xl pointer-events-none" />
-
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#181818] border border-[#E5C34B]/30 text-[#E5C34B] text-[11px] font-mono font-semibold tracking-wider uppercase mb-3">
-              <Briefcase className="w-3.5 h-3.5 text-[#E5C34B]" />
-              <span>CAMPUS & DIRECT RECRUITMENT</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-white tracking-tight font-['Inter',sans-serif]">
-              Job Search & Placement Matching
-            </h1>
-            <p className="text-sm text-[#A1A1A1] mt-1.5 max-w-2xl leading-relaxed">
-              Explore corporate recruitment openings algorithmically matched to your technical skills, resume ATS score, and Dr. B. B. Hegde Placement credentials.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-mono px-3 py-1.5 rounded-xl bg-[#181818] border border-[#E5C34B]/30 text-[#E5C34B]">
-              {appliedJobs.length} Active Applications
-            </span>
-          </div>
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="rounded-2xl bg-[#151515] border border-[#262626] p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <span className="text-[11px] font-mono uppercase tracking-widest text-[#D6B46A]">
+            LIVE JOBS &amp; INTERNSHIPS
+          </span>
+          <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight mt-1">
+            Jobs &amp; Internships
+          </h1>
+          <p className="text-xs sm:text-sm text-[#A0A0A0] mt-1">
+            Real openings matched against your extracted resume skills and career preferences.
+          </p>
         </div>
+
+        <button
+          type="button"
+          onClick={handleSyncLive}
+          disabled={syncing}
+          className="w-full sm:w-auto px-4 py-3 rounded-xl bg-[#D6B46A] hover:bg-[#E4C680] text-black font-bold text-xs uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shrink-0"
+        >
+          <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+          <span>{syncing ? 'Syncing Live Feeds...' : 'Sync Live Jobs'}</span>
+        </button>
       </div>
 
-      {/* ── Search Bar & Filter Tabs ── */}
-      <div className="bg-[#121212] rounded-2xl border border-[#292929] p-4 sm:p-5 shadow-sm space-y-4">
-        <div className="relative">
-          <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#888888]">
-            <Search className="w-4 h-4" />
+      {syncNotice && (
+        <div className="p-3.5 rounded-xl bg-[#131C14] border border-emerald-500/40 text-emerald-300 text-xs">
+          {syncNotice}
+        </div>
+      )}
+
+      {error && (
+        <div className="p-4 rounded-xl bg-[#1C1212] border border-red-500/40 text-red-200 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>{error}</span>
           </div>
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by role, company (Infosys, Wipro...), or skill (Python, React)..."
-            className="w-full bg-[#0B0B0B] border border-[#292929] focus:border-[#E5C34B] text-white text-sm rounded-xl pl-10 pr-4 py-3 outline-none transition-all placeholder-[#555555]"
-          />
-        </div>
-
-        {/* Filter Pills */}
-        <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-          {[
-            { id: 'all', label: 'All Openings' },
-            { id: 'recommended', label: 'Top Recommended (90%+ Match)' },
-            { id: 'internship', label: 'Internships' },
-            { id: 'applied', label: `My Applications (${appliedJobs.length})` },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setFilterType(tab.id)}
-              className={`px-3.5 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
-                filterType === tab.id
-                  ? 'bg-[#292315] text-[#E5C34B] border border-[#E5C34B]/40'
-                  : 'bg-[#181818] text-[#888888] hover:text-white border border-[#292929]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* ── Job Listings Grid ── */}
-      <div className="space-y-4">
-        {filteredJobs.map((job) => (
-          <motion.div
-            key={job.id}
-            layout
-            className="p-5 sm:p-6 rounded-2xl bg-[#121212] border border-[#292929] hover:border-[#E5C34B]/40 transition-all shadow-sm"
+          <button
+            type="button"
+            onClick={() => loadJobs(false)}
+            className="px-3 py-1 rounded-lg bg-[#2A1818] text-white text-xs cursor-pointer"
           >
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h3 className="text-base sm:text-lg font-bold text-white hover:text-[#E5C34B] transition-colors">
-                    {job.role}
-                  </h3>
-                  <span className="text-xs font-semibold text-[#E5C34B] px-2.5 py-0.5 rounded-md bg-[#181818] border border-[#292929]">
-                    @{job.company}
-                  </span>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#181818] border border-[#292929] text-[#A1A1A1]">
-                    {job.type}
-                  </span>
-                </div>
+            Retry
+          </button>
+        </div>
+      )}
 
-                <div className="flex flex-wrap items-center gap-4 text-xs text-[#A1A1A1]">
-                  <span className="flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-[#E5C34B]" />
-                    {job.location}
-                  </span>
-                  <span>•</span>
-                  <span className="text-slate-300 font-semibold">{job.stipend}</span>
-                  <span>•</span>
-                  <span>Deadline: <strong className="text-slate-300">{job.deadline}</strong></span>
-                </div>
+      {/* Search & Filter Controls */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          loadJobs(false);
+        }}
+        className="rounded-2xl bg-[#191919] border border-[#262626] p-4 sm:p-5 space-y-3.5"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div className="relative sm:col-span-6">
+            <Search className="w-4 h-4 text-[#A0A0A0] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search title, company, or skill (Python, React...)"
+              className="w-full bg-[#0B0B0B] border border-[#262626] focus:border-[#D6B46A] rounded-xl pl-10 pr-3 py-2.5 text-sm text-white outline-none"
+            />
+          </div>
 
-                <p className="text-xs text-[#A1A1A1] max-w-2xl leading-relaxed">
-                  {job.description}
-                </p>
+          <div className="relative sm:col-span-4">
+            <MapPin className="w-4 h-4 text-[#A0A0A0] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={locationFilter}
+              onChange={(e) => setLocationFilter(e.target.value)}
+              placeholder="Filter location (Worldwide, Berlin...)"
+              className="w-full bg-[#0B0B0B] border border-[#262626] focus:border-[#D6B46A] rounded-xl pl-10 pr-3 py-2.5 text-sm text-white outline-none"
+            />
+          </div>
 
-                {/* Skill Tags */}
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {job.skills.map((skill) => (
-                    <span
-                      key={skill}
-                      className="text-[11px] px-2.5 py-0.5 rounded-md bg-[#0B0B0B] text-slate-300 border border-[#292929]"
-                    >
-                      {skill}
+          <button
+            type="submit"
+            className="sm:col-span-2 py-2.5 px-4 rounded-xl bg-[#151515] hover:bg-[#222222] border border-[#D6B46A]/40 text-xs font-bold text-[#D6B46A] uppercase cursor-pointer"
+          >
+            Search
+          </button>
+        </div>
+
+        {/* Category & Work Mode Filters */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              ['all', 'All'],
+              ['Full-Time', 'Jobs'],
+              ['Internship', 'Internships'],
+              ['saved', 'Saved'],
+              ['applied', 'Applied'],
+            ].map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setCategoryTab(id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  categoryTab === id
+                    ? 'bg-[#D6B46A] text-black'
+                    : 'bg-[#151515] text-[#A0A0A0] hover:text-white border border-[#262626]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {['all', 'Remote', 'Hybrid', 'On-site'].map((wm) => (
+              <button
+                key={wm}
+                type="button"
+                onClick={() => setWorkMode(wm)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono cursor-pointer transition-colors ${
+                  workMode === wm
+                    ? 'bg-[#26231C] border border-[#D6B46A]/50 text-[#D6B46A]'
+                    : 'bg-[#151515] text-[#A0A0A0] border border-[#262626]'
+                }`}
+              >
+                {wm === 'all' ? 'All Modes' : wm}
+              </button>
+            ))}
+          </div>
+        </div>
+      </form>
+
+      {/* Listings */}
+      {loading ? (
+        <div className="py-16 text-center space-y-3">
+          <Loader2 className="w-7 h-7 animate-spin text-[#D6B46A] mx-auto" />
+          <p className="text-xs font-mono text-[#A0A0A0]">Fetching matching jobs...</p>
+        </div>
+      ) : jobs.length === 0 ? (
+        <div className="rounded-2xl bg-[#191919] border border-[#262626] p-10 text-center space-y-3">
+          <BriefcaseBusiness className="w-8 h-8 text-[#D6B46A] mx-auto" />
+          <h3 className="text-sm font-bold text-white">No matching jobs found</h3>
+          <p className="text-xs text-[#A0A0A0] max-w-md mx-auto">
+            Try clearing your search filters or click &ldquo;Sync Live Jobs&rdquo; to pull fresh real-world listings from Remotive and Arbeitnow.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3.5">
+          {jobs.map((job) => (
+            <motion.div
+              key={job.id}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="rounded-2xl bg-[#191919] border border-[#262626] hover:border-[#D6B46A]/40 p-5 space-y-3.5 transition-colors"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-bold text-white">{job.title}</h2>
+                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-[#151515] border border-[#262626] text-[#D6B46A]">
+                      {job.job_type}
                     </span>
-                  ))}
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#151515] border border-[#262626] text-[#A0A0A0]">
+                      {job.work_mode}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#A0A0A0]">
+                    <strong className="text-white">{job.company_name}</strong> • {job.location}
+                    {job.salary ? ` • ${job.salary}` : ''}
+                  </p>
                 </div>
 
-                {/* Application Status if already applied */}
-                {job.applied && (
-                  <div className="inline-flex items-center gap-2 mt-2 px-3 py-1 rounded-lg bg-[#181818] border border-emerald-500/30 text-emerald-400 text-xs font-mono">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Application Status: {job.applicationStatus}</span>
-                  </div>
-                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  {typeof job.match_percentage === 'number' && (
+                    <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[#151515] border border-[#D6B46A]/40 text-[#D6B46A]">
+                      {job.match_percentage}% Match
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busyJobId === job.id}
+                    onClick={() => handleToggleSave(job)}
+                    className={`p-2 rounded-xl border cursor-pointer ${
+                      job.is_saved
+                        ? 'bg-[#26231C] border-[#D6B46A]/50 text-[#D6B46A]'
+                        : 'bg-[#151515] border-[#262626] text-[#A0A0A0] hover:text-white'
+                    }`}
+                    title={job.is_saved ? 'Remove from saved' : 'Save job'}
+                  >
+                    <Bookmark className="w-4 h-4" fill={job.is_saved ? 'currentColor' : 'none'} />
+                  </button>
+                </div>
               </div>
 
-              {/* Match Score & Action CTA */}
-              <div className="flex lg:flex-col items-center lg:items-end justify-between gap-3 shrink-0">
-                <div className="text-left lg:text-right">
-                  <span className="text-xs font-mono text-[#A1A1A1] block">Profile Compatibility</span>
-                  <span className="text-sm font-extrabold text-[#E5C34B] bg-[#292315] border border-[#E5C34B]/30 px-3 py-1 rounded-md inline-block mt-0.5">
-                    {job.matchScore}% Match
-                  </span>
+              {job.skills_required?.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {job.skills_required.map((sk) => {
+                    const isMatched = job.matched_skills?.includes(sk);
+                    return (
+                      <span
+                        key={sk}
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                          isMatched
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-[#151515] border-[#262626] text-[#A0A0A0]'
+                        }`}
+                      >
+                        {sk}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-[#262626] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[11px] font-mono text-[#A0A0A0]">
+                  <span>Source: {job.source}</span>
+                  {job.is_applied && (
+                    <span className="inline-flex items-center gap-1 text-emerald-400">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> {job.application_status || 'Applied'}
+                    </span>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                   <button
+                    type="button"
                     onClick={() => setSelectedJob(job)}
-                    className="px-3.5 py-2 rounded-xl bg-[#181818] hover:bg-[#202020] text-xs font-semibold text-white hover:text-[#E5C34B] border border-[#292929] transition-colors cursor-pointer"
+                    className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-[#151515] hover:bg-[#222222] border border-[#262626] text-xs font-semibold text-white cursor-pointer"
                   >
                     Details
                   </button>
-                  <button
-                    onClick={() => {
-                      alert(`Submitting placement application for ${job.role} at ${job.company} with default resume!`);
-                    }}
-                    className="inline-flex items-center gap-1.5 bg-gradient-to-r from-[#D9B43F] to-[#C49E2D] hover:from-[#F0D77A] hover:to-[#D9B43F] text-black text-xs font-bold px-4 py-2 rounded-xl transition-all cursor-pointer shadow-xs active:scale-98"
-                  >
-                    <span>{job.applied ? 'Re-Apply' : 'Apply Now'}</span>
-                    <ArrowUpRight className="w-3.5 h-3.5 stroke-[3]" />
-                  </button>
+                  {!job.is_applied && (
+                    <button
+                      type="button"
+                      disabled={busyJobId === job.id}
+                      onClick={() => handleTrackApplication(job)}
+                      className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-[#26231C] border border-[#D6B46A]/40 text-xs font-semibold text-[#D6B46A] cursor-pointer"
+                    >
+                      Mark Applied
+                    </button>
+                  )}
+                  {job.external_url && (
+                    <a
+                      href={job.external_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-[#D6B46A] hover:bg-[#E4C680] text-black font-bold text-xs inline-flex items-center justify-center gap-1.5"
+                    >
+                      <span>Apply Externally</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
                 </div>
               </div>
-            </div>
-          </motion.div>
-        ))}
+            </motion.div>
+          ))}
+        </div>
+      )}
 
-        {filteredJobs.length === 0 && (
-          <div className="p-12 text-center bg-[#121212] border border-[#292929] rounded-2xl space-y-2">
-            <p className="text-sm font-semibold text-white">No jobs match your search criteria</p>
-            <p className="text-xs text-[#888888]">Try modifying your search query or reset the filter tabs above.</p>
-          </div>
-        )}
-      </div>
-
-      {/* ── Modal: Job Descriptions & Requirements ── */}
+      {/* Details Modal */}
       <AnimatePresence>
         {selectedJob && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs">
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
+              initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-xl bg-[#121212] border border-[#292929] rounded-2xl p-6 shadow-2xl relative max-h-[85vh] overflow-y-auto space-y-5"
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="w-full max-w-xl bg-[#151515] border border-[#292929] rounded-2xl p-6 max-h-[85vh] overflow-y-auto space-y-4"
             >
-              <div className="flex items-start justify-between pb-4 border-b border-[#292929]">
+              <div className="flex items-start justify-between border-b border-[#262626] pb-3">
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-lg font-bold text-white">{selectedJob.role}</h3>
-                    <span className="text-xs font-mono text-[#E5C34B]">@{selectedJob.company}</span>
-                  </div>
-                  <p className="text-xs text-[#A1A1A1] mt-1">{selectedJob.location} • {selectedJob.stipend}</p>
+                  <h3 className="text-lg font-bold text-white">{selectedJob.title}</h3>
+                  <p className="text-xs text-[#D6B46A] mt-0.5">
+                    {selectedJob.company_name} • {selectedJob.location}
+                  </p>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setSelectedJob(null)}
-                  className="p-1.5 rounded-lg text-[#888888] hover:text-white bg-[#181818] border border-[#292929] cursor-pointer"
+                  className="p-1.5 rounded-lg bg-[#191919] text-[#A0A0A0] hover:text-white cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div>
-                <h4 className="text-xs font-bold text-white uppercase font-mono tracking-wider mb-2">Role Overview</h4>
-                <p className="text-xs text-[#A1A1A1] leading-relaxed">{selectedJob.description}</p>
+              {selectedJob.salary && (
+                <div className="text-xs font-mono text-white bg-[#191919] p-3 rounded-xl border border-[#262626]">
+                  Compensation / Stipend: <span className="text-[#D6B46A]">{selectedJob.salary}</span>
+                </div>
+              )}
+
+              <div className="text-xs text-[#A0A0A0] leading-relaxed whitespace-pre-wrap">
+                {selectedJob.description || 'No additional description provided by source.'}
               </div>
 
-              <div>
-                <h4 className="text-xs font-bold text-white uppercase font-mono tracking-wider mb-2">Key Responsibilities</h4>
-                <ul className="space-y-1.5 text-xs text-[#A1A1A1]">
-                  {selectedJob.responsibilities.map((r, i) => (
-                    <li key={i} className="flex items-start gap-2">
-                      <span className="text-[#E5C34B] mt-0.5">•</span>
-                      <span>{r}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div>
-                <h4 className="text-xs font-bold text-white uppercase font-mono tracking-wider mb-1.5">Eligibility & Qualifications</h4>
-                <p className="text-xs text-slate-300 bg-[#0B0B0B] p-3 rounded-xl border border-[#292929]">
-                  {selectedJob.qualifications}
-                </p>
-              </div>
-
-              <div className="pt-4 border-t border-[#292929] flex justify-between items-center">
-                <span className="text-xs font-mono text-[#E5C34B]">Placement Season 2026</span>
-                <button
-                  onClick={() => {
-                    alert(`Application submitted for ${selectedJob.role}! Placement cell notified.`);
-                    setSelectedJob(null);
-                  }}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9B43F] to-[#C49E2D] text-black font-bold text-xs uppercase"
-                >
-                  Apply with Bimba Resume
-                </button>
+              <div className="pt-4 border-t border-[#262626] flex flex-wrap justify-end gap-2">
+                {!selectedJob.is_applied && (
+                  <button
+                    type="button"
+                    onClick={() => handleTrackApplication(selectedJob)}
+                    className="px-4 py-2 rounded-xl bg-[#191919] border border-[#D6B46A]/40 text-xs font-semibold text-[#D6B46A] cursor-pointer"
+                  >
+                    Track Application
+                  </button>
+                )}
+                {selectedJob.external_url && (
+                  <a
+                    href={selectedJob.external_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 rounded-xl bg-[#D6B46A] text-black font-bold text-xs inline-flex items-center gap-1.5"
+                  >
+                    <span>Open External Posting</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </a>
+                )}
               </div>
             </motion.div>
           </div>
