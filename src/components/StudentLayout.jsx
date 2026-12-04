@@ -19,8 +19,8 @@ export default function StudentLayout({
         onLogout={onLogout}
       />
 
-      {/* ── Page Content Container with Safe Bottom Clearance for Mobile Nav ── */}
-      <main className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 w-full pb-28 md:pb-12">
+      {/* ── Page Content Container with Safe Bottom Clearance for Floating Mobile Nav ── */}
+      <main className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 w-full pb-[calc(env(safe-area-inset-bottom,0px)+6.5rem)] md:pb-12">
         {children}
       </main>
 

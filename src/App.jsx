@@ -8,10 +8,11 @@ import HomePage from './pages/HomePage';
 import ResumePage from './pages/ResumePage';
 import JobsPage from './pages/JobsPage';
 import CompaniesPage from './pages/CompaniesPage';
+import AIAssistantPage from './pages/AIAssistantPage';
 import ProfilePage from './pages/ProfilePage';
 import { getSession, clearSession } from './config/authConfig';
 
-const STUDENT_ROUTES = ['/home', '/resume', '/jobs', '/companies', '/profile'];
+const STUDENT_ROUTES = ['/home', '/resume', '/jobs', '/ai-assistant', '/companies', '/profile'];
 
 function getRouteFromLocation() {
   const path = window.location.pathname.toLowerCase().replace(/\/$/, '') || '/';
@@ -24,6 +25,7 @@ function getRouteFromLocation() {
   // 2. Hash fallbacks
   if (hash === 'resume' || hash === '/resume') return '/resume';
   if (hash === 'jobs' || hash === '/jobs') return '/jobs';
+  if (hash === 'ai-assistant' || hash === '/ai-assistant') return '/ai-assistant';
   if (hash === 'companies' || hash === '/companies') return '/companies';
   if (hash === 'profile' || hash === '/profile') return '/profile';
   if (hash === 'dashboard' || hash === 'home' || hash === '/home') return '/home';
@@ -145,6 +147,9 @@ export default function App() {
                   )}
                   {currentRoute === '/jobs' && (
                     <JobsPage user={currentUser} onNavigate={navigateTo} />
+                  )}
+                  {currentRoute === '/ai-assistant' && (
+                    <AIAssistantPage user={currentUser} onNavigate={navigateTo} />
                   )}
                   {currentRoute === '/companies' && (
                     <CompaniesPage user={currentUser} onNavigate={navigateTo} />
