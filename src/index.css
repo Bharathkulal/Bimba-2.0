@@ -45,6 +45,7 @@
   font-weight: 700;
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
+
 .gold-btn:hover {
   background: linear-gradient(135deg, #F0D77A 0%, #D9B43F 100%);
   box-shadow: 0 4px 20px rgba(217, 180, 63, 0.25);
@@ -54,6 +55,7 @@
 .gold-card-hover {
   transition: all 0.25s ease;
 }
+
 .gold-card-hover:hover {
   border-color: rgba(217, 180, 63, 0.4);
   box-shadow: 0 8px 24px -6px rgba(217, 180, 63, 0.1);
@@ -64,13 +66,16 @@
   width: 7px;
   height: 7px;
 }
+
 ::-webkit-scrollbar-track {
   background: #080808;
 }
+
 ::-webkit-scrollbar-thumb {
   background: #222222;
   border-radius: 4px;
 }
+
 ::-webkit-scrollbar-thumb:hover {
   background: #D9B43F;
 }
