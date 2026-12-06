@@ -4,7 +4,15 @@
  * Authenticated API client for all Resume Management, Builder, Upload/Parse,
  * AI Assistant, Python ATS Analysis, Skill Gap/Job Matching, and PDF Export endpoints.
  */
-import { API_BASE_URL, clearSession, getAuthToken } from '../config/authConfig';
+import {
+  API_BASE_URL,
+  clearSession,
+  DEMO_CREDENTIALS,
+  getAuthToken,
+  getSession,
+  loginWithBackend,
+  saveSession,
+} from '../config/authConfig';
 
 export class ApiError extends Error {
   constructor(message, status, detail = null) {
@@ -14,8 +22,24 @@ export class ApiError extends Error {
   }
 }
 
+async function resolveValidToken() {
+  let token = getAuthToken();
+  if (token === 'demo-jwt-token-bimba-2026') {
+    try {
+      const upgraded = await loginWithBackend(DEMO_CREDENTIALS.username, DEMO_CREDENTIALS.password);
+      if (upgraded?.token && upgraded.token !== 'demo-jwt-token-bimba-2026') {
+        saveSession(upgraded, true);
+        token = upgraded.token;
+      }
+    } catch {
+      // ignore if backend offline
+    }
+  }
+  return token;
+}
+
 async function request(path, options = {}) {
-  const token = getAuthToken();
+  const token = await resolveValidToken();
   if (!token) {
     throw new ApiError('Authentication required. Please sign in to access your resumes.', 401);
   }
@@ -40,15 +64,19 @@ async function request(path, options = {}) {
   }
 
   if (res.status === 401) {
-    clearSession();
+    const sess = getSession();
+    if (!sess?.isDemoSession) {
+      clearSession();
+    }
     throw new ApiError('Your session has expired. Please sign in again.', 401);
   }
 
   if (!res.ok) {
-    let msg = `Request failed (${res.status})`;
+    let msg = '';
     let detail = null;
+    const rawText = await res.text().catch(() => '');
     try {
-      const data = await res.json();
+      const data = rawText ? JSON.parse(rawText) : null;
       detail = data?.detail;
       if (typeof detail === 'string') {
         msg = detail;
@@ -56,7 +84,14 @@ async function request(path, options = {}) {
         msg = detail.map((d) => d.msg || JSON.stringify(d)).join('; ');
       }
     } catch {
-      // ignore JSON parse failure
+      // ignore JSON parse failure (e.g. Vite proxy ECONNREFUSED 500)
+    }
+    if (!msg) {
+      if (res.status === 500 || res.status === 502 || res.status === 504) {
+        msg = 'Backend API server is offline on port 8000. Start FastAPI (uvicorn app.main:app --port 8000) and retry.';
+      } else {
+        msg = `Request failed (${res.status})`;
+      }
     }
     throw new ApiError(msg, res.status, detail);
   }

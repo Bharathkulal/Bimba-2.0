@@ -3,11 +3,27 @@
  * -------------------------
  * Authenticated API client for Dashboard, AI Career Assistant, Jobs & Internships, and Profile.
  */
-import { API_BASE_URL, clearSession, getAuthToken } from '../config/authConfig';
+import { API_BASE_URL, clearSession, getAuthToken, getSession, loginWithBackend, saveSession, DEMO_CREDENTIALS } from '../config/authConfig';
 import { ApiError } from './resumeApi';
 
+async function resolveValidToken() {
+  let token = getAuthToken();
+  if (token === 'demo-jwt-token-bimba-2026') {
+    try {
+      const upgraded = await loginWithBackend(DEMO_CREDENTIALS.username, DEMO_CREDENTIALS.password);
+      if (upgraded?.token && upgraded.token !== 'demo-jwt-token-bimba-2026') {
+        saveSession(upgraded, true);
+        token = upgraded.token;
+      }
+    } catch {
+      // Backend still offline; keep existing token for error handling below
+    }
+  }
+  return token;
+}
+
 async function careerRequest(path, options = {}) {
-  const token = getAuthToken();
+  const token = await resolveValidToken();
   if (!token) {
     throw new ApiError('Please sign in with a valid account to load your data.', 401);
   }
@@ -32,20 +48,31 @@ async function careerRequest(path, options = {}) {
   }
 
   if (res.status === 401) {
-    clearSession();
+    const sess = getSession();
+    if (!sess?.isDemoSession) {
+      clearSession();
+    }
     throw new ApiError('Your session has expired. Please sign in again.', 401);
   }
 
   if (!res.ok) {
-    let msg = `Request failed (${res.status})`;
+    let msg = '';
+    const rawText = await res.text().catch(() => '');
     try {
-      const data = await res.json();
+      const data = rawText ? JSON.parse(rawText) : null;
       if (typeof data?.detail === 'string') msg = data.detail;
       else if (Array.isArray(data?.detail)) {
         msg = data.detail.map((d) => d.msg || JSON.stringify(d)).join('; ');
       }
     } catch {
-      // ignore
+      // ignore non-JSON body (e.g., Vite proxy ECONNREFUSED 500)
+    }
+    if (!msg) {
+      if (res.status === 500 || res.status === 502 || res.status === 504) {
+        msg = 'Backend API server is offline on port 8000. Start FastAPI (uvicorn app.main:app --port 8000) and click Retry.';
+      } else {
+        msg = `Request failed (${res.status})`;
+      }
     }
     throw new ApiError(msg, res.status);
   }
