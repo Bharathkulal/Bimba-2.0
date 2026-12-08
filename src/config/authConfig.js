@@ -39,28 +39,30 @@ export async function fetchCurrentUser(accessToken) {
     name: profile.full_name,
     full_name: profile.full_name,
     email: profile.email,
+    username: profile.username || '',
     role: profile.role === 'student' ? 'Student Candidate' : profile.role,
-    avatar: (profile.full_name || profile.email || 'U').charAt(0).toUpperCase(),
+    avatar: (profile.full_name || profile.username || profile.email || 'U').charAt(0).toUpperCase(),
   };
 }
 
-export async function loginWithBackend(email, password) {
-  const cleanEmail = (email || '').trim().toLowerCase();
+export async function loginWithBackend(identifier, password) {
+  const cleanIdent = (identifier || '').trim().toLowerCase();
   const cleanPass = password || '';
 
-  if (!cleanEmail || !cleanPass) {
-    throw new Error('Please enter both email and password.');
+  if (!cleanIdent || !cleanPass) {
+    throw new Error('Please enter both username/email and password.');
   }
-  if (!cleanEmail.includes('@')) {
-    throw new Error('Please enter a valid email address.');
-  }
+
+  const payload = cleanIdent.includes('@')
+    ? { email: cleanIdent, password: cleanPass }
+    : { username: cleanIdent, password: cleanPass };
 
   let res;
   try {
     res = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: cleanEmail, password: cleanPass }),
+      body: JSON.stringify(payload),
     });
   } catch {
     throw new Error('Cannot reach Bimba AI backend server. Ensure FastAPI is running on port 8000.');

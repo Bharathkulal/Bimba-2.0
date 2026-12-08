@@ -47,7 +47,16 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
     }
 
     if (!trimmedEmail || !trimmedPass) {
-      setErrorMessage('Please enter both email and password.');
+      setErrorMessage(
+        mode === 'register'
+          ? 'Please enter both email and password.'
+          : 'Please enter both username/email and password.'
+      );
+      return;
+    }
+
+    if (mode === 'register' && !trimmedEmail.includes('@')) {
+      setErrorMessage('Please enter a valid email address to register.');
       return;
     }
 
@@ -220,7 +229,7 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
                   <p className="text-xs sm:text-sm text-[#A1A1A1] mt-1">
                     {mode === 'register'
                       ? 'Register your personal workspace stored in MongoDB Atlas.'
-                      : 'Sign in with your Bimba AI email and password.'}
+                      : 'Sign in with your Bimba AI username or email and password.'}
                   </p>
                 </div>
 
@@ -266,20 +275,22 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-300 mb-1.5 font-mono uppercase tracking-wider">
-                      EMAIL ADDRESS
+                      {mode === 'register' ? 'EMAIL ADDRESS' : 'USERNAME OR EMAIL'}
                     </label>
                     <div className="relative">
                       <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#A1A1A1]">
                         <Mail className="w-4 h-4" />
                       </div>
                       <input
-                        type="email"
+                        type={mode === 'register' ? 'email' : 'text'}
                         value={email}
                         onChange={(e) => {
                           setEmail(e.target.value);
                           if (errorMessage) setErrorMessage('');
                         }}
-                        placeholder="student@college.edu"
+                        placeholder={
+                          mode === 'register' ? 'student@college.edu' : 'bca25008 or student@college.edu'
+                        }
                         required
                         className="w-full bg-[#0B0B0B] border border-[#292929] focus:border-[#D9B43F] focus:ring-1 focus:ring-[#D9B43F]/40 text-white placeholder-[#555555] text-sm rounded-xl pl-10 pr-4 py-3 transition-all duration-200 outline-none"
                       />
@@ -356,6 +367,31 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
                     )}
                   </button>
                 </form>
+
+                {mode === 'login' && (
+                  <div className="mt-4 p-3 rounded-xl bg-[#161616] border border-[#D9B43F]/30 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-[#D9B43F]">
+                        Testing Credentials
+                      </div>
+                      <div className="font-mono text-[11px] text-[#CFCFCF] truncate mt-0.5">
+                        User: <strong className="text-white">bca25008</strong> • Pass:{' '}
+                        <strong className="text-white">29-05-2007</strong>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmail('bca25008');
+                        setPassword('29-05-2007');
+                        setErrorMessage('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#26231C] hover:bg-[#322C20] border border-[#D9B43F]/45 text-[#D9B43F] font-semibold text-[11px] shrink-0 cursor-pointer"
+                    >
+                      Use Test Login
+                    </button>
+                  </div>
+                )}
 
                 <div className="mt-6 pt-5 border-t border-[#222222] text-center">
                   {mode === 'login' ? (

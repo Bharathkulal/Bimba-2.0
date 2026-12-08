@@ -26,6 +26,53 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 bearer_scheme = HTTPBearer()
 
+TEST_ACCOUNT_USERNAME = "bca25008"
+TEST_ACCOUNT_EMAIL = "bca25008@bimba.test"
+TEST_ACCOUNT_PASSWORD = "29-05-2007"
+TEST_ACCOUNT_FULL_NAME = "BCA25008 Test Student"
+
+
+async def ensure_test_user_account(db: AsyncIOMotorDatabase) -> None:
+    """
+    Idempotently ensure the configured testing login account (`bca25008`)
+    exists in MongoDB without resetting or modifying existing user data.
+    """
+    existing = await db.users.find_one({"username": TEST_ACCOUNT_USERNAME})
+    if not existing:
+        existing = await db.users.find_one({"email": TEST_ACCOUNT_EMAIL})
+    if existing:
+        return
+
+    now = datetime.now(timezone.utc)
+    user_doc = {
+        "full_name": TEST_ACCOUNT_FULL_NAME,
+        "username": TEST_ACCOUNT_USERNAME,
+        "email": TEST_ACCOUNT_EMAIL,
+        "hashed_password": hash_password(TEST_ACCOUNT_PASSWORD),
+        "role": "student",
+        "is_active": True,
+        "is_test_account": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await db.users.insert_one(user_doc)
+    user_id = str(res.inserted_id)
+
+    if not await db.user_profiles.find_one({"user_id": user_id}):
+        await db.user_profiles.insert_one({
+            "user_id": user_id,
+            "headline": "BCA Student",
+            "college": "Dr. B. B. Hegde First Grade College, Kundapura",
+            "program": "BCA",
+            "bio": "",
+            "skills": [],
+            "education": [],
+            "experience": [],
+            "created_at": now,
+            "updated_at": now,
+        })
+    logger.info("✅ Seeded testing login account: username='%s'", TEST_ACCOUNT_USERNAME)
+
 _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 
 
@@ -110,6 +157,14 @@ async def register(
         "created_at": now,
         "updated_at": now,
     }
+    if payload.username and payload.username.strip():
+        clean_uname = payload.username.strip().lower()
+        if await db.users.find_one({"username": clean_uname}):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This username is already taken.",
+            )
+        user_doc["username"] = clean_uname
 
     result = await db.users.insert_one(user_doc)
     user_id = str(result.inserted_id)
@@ -144,14 +199,21 @@ async def login(
     request: Request,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    """Login with email and password. Returns a JWT on success."""
+    """Login with email or username and password. Returns a JWT on success."""
     _enforce_auth_rate_limit(request)
 
-    user = await db.users.find_one({"email": payload.email.lower()})
+    identifier = (payload.username or payload.email or "").strip().lower()
+    if identifier in (TEST_ACCOUNT_USERNAME, TEST_ACCOUNT_EMAIL):
+        await ensure_test_user_account(db)
+
+    user = await db.users.find_one({"email": identifier})
+    if not user:
+        user = await db.users.find_one({"username": identifier})
+
     if not user or not verify_password(payload.password, user["hashed_password"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password.",
+            detail="Incorrect username/email or password.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
@@ -160,7 +222,7 @@ async def login(
 
     user_id = str(user["_id"])
     access_token = create_access_token(data={"sub": user_id})
-    logger.info("✅ User logged in: %s", payload.email)
+    logger.info("✅ User logged in: %s", identifier)
 
     return TokenResponse(
         access_token=access_token,
@@ -179,6 +241,7 @@ async def get_me(current_user: dict = Depends(get_current_user)):
         id=str(current_user["_id"]),
         full_name=current_user["full_name"],
         email=current_user["email"],
+        username=current_user.get("username"),
         role=current_user.get("role", "student"),
         is_active=current_user.get("is_active", True),
         created_at=created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at or ""),

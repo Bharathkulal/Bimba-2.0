@@ -31,6 +31,7 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
 
     # ── users ────────────────────────────────────────────────────────
     await _safe_create_index(db.users, [("email", ASCENDING)], unique=True, name="idx_users_email_unique")
+    await _safe_create_index(db.users, [("username", ASCENDING)], name="idx_users_username")
     await _safe_create_index(db.users, [("created_at", ASCENDING)], name="idx_users_created_at")
 
     # ── resumes ──────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ class Settings(BaseSettings):
 
     # ── MongoDB ──────────────────────────────────────────
     MONGODB_URL: str
+    MONGODB_FALLBACK_URL: str = "mongodb://127.0.0.1:27017"
     DATABASE_NAME: str = "bimba_ai"
 
     # ── JWT ──────────────────────────────────────────────

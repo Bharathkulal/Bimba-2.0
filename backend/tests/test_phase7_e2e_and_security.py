@@ -75,7 +75,15 @@ async def _register_and_login(client: AsyncClient, name: str, email: str, passwo
 
 def _build_realistic_pdf() -> bytes:
     doc = fitz.open()
+    unicode_font_path = Path("C:/Windows/Fonts/segoeui.ttf")
+    use_ttf = unicode_font_path.exists()
     page1 = doc.new_page()
+    if use_ttf:
+        page1.insert_font(fontname="F0", fontfile=str(unicode_font_path))
+        fname = "F0"
+    else:
+        fname = "helv"
+
     page1.insert_text(
         (50, 60),
         "KAVYA SHETTY\nBengaluru, Karnataka | kavya@college.edu | https://github.com/kavyashetty\n"
@@ -83,15 +91,20 @@ def _build_realistic_pdf() -> bytes:
         "EDUCATION\nBCA in AI & Machine Learning, Dr. B. B. Hegde College, 2026, GPA: 9.1\n"
         "SKILLS\nPython, SQL, FastAPI, React, MongoDB, Docker, Git\n",
         fontsize=10.5,
+        fontname=fname,
     )
     page2 = doc.new_page()
+    if use_ttf:
+        page2.insert_font(fontname="F0", fontfile=str(unicode_font_path))
+    currency_val = "₹45,000" if use_ttf else "INR 45,000"
     page2.insert_text(
         (50, 60),
-        "PROJECTS\nBimba Smart Resume Analyzer | Python, FastAPI, MongoDB\n"
-        "- Engineered multi-page document extraction pipeline saving ₹45,000 in processing overhead.\n"
-        "EXPERIENCE\nBackend Developer Intern | TechVerve India (May 2025 - Aug 2025)\n"
-        "- Built REST APIs with FastAPI and wrote automated pytest suites achieving 92% coverage.\n",
+        f"PROJECTS\nBimba Smart Resume Analyzer | Python, FastAPI, MongoDB\n"
+        f"- Engineered multi-page document extraction pipeline saving {currency_val} in processing overhead.\n"
+        f"EXPERIENCE\nBackend Developer Intern | TechVerve India (May 2025 - Aug 2025)\n"
+        f"- Built REST APIs with FastAPI and wrote automated pytest suites achieving 92% coverage.\n",
         fontsize=10.5,
+        fontname=fname,
     )
     return doc.tobytes()
 
@@ -127,6 +140,24 @@ async def test_phase7_security_headers_health_auth_and_url_sanitization(e2e_env)
     assert sanitize_external_url("javascript:alert(1)") == ""
     assert sanitize_external_url("data:text/html,<script>alert(1)</script>") == ""
     assert sanitize_external_url("https://jobs.example.com/role/42") == "https://jobs.example.com/role/42"
+
+    # 3b. Testing login credentials (username: bca25008 / password: 29-05-2007)
+    t_login = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "bca25008", "password": "29-05-2007"},
+    )
+    assert t_login.status_code == 200, t_login.text
+    t_tok = t_login.json()["access_token"]
+    t_me = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {t_tok}"})
+    assert t_me.status_code == 200
+    assert t_me.json()["username"] == "bca25008"
+
+    # Also verify submitting username in `email` field works cleanly
+    t_login2 = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "bca25008", "password": "29-05-2007"},
+    )
+    assert t_login2.status_code == 200
 
     # 4. Cross-user isolation across resumes & generated docs
     tok_a = await _register_and_login(client, "User Alpha", "alpha@college.edu")
@@ -224,7 +255,11 @@ async def test_phase7_complete_e2e_user_journey_phases_1_to_6(e2e_env):
             "headline": "Python & FastAPI Developer",
             "github": "https://github.com/kavyashetty",
         },
-        "summary": "BCA AI & ML student experienced in Python, FastAPI, MongoDB, and React.",
+        "professional_summary": {
+            "professional_summary": "BCA AI & ML student experienced in Python, FastAPI, MongoDB, and React.",
+            "source_page": 1,
+            "source_text": "BCA AI & ML student experienced in Python, FastAPI, MongoDB, and React.",
+        },
         "education": [
             {
                 "institution": "Dr. B. B. Hegde College",
@@ -291,16 +326,17 @@ async def test_phase7_complete_e2e_user_journey_phases_1_to_6(e2e_env):
     assert approved["phase2_approved"] is True
 
     # Phase 4: AI Assist preview + Explicit Edit + 6-Category ATS + JD Comparison
+    assist_mock = (
+        {
+            "suggested_content": "<p>BCA AI &amp; ML developer skilled in Python, FastAPI, MongoDB, and React with API delivery experience.</p>",
+            "rationale": "Stronger technical phrasing without inventing facts.",
+            "requires_user_input": False,
+        },
+        AIGatewayResult(text="{}", provider="groq", model="llama-3.3-70b-versatile", latency_ms=65),
+    )
     with patch(
-        "app.api.v1.endpoints.resumes.ai_gateway.generate_text",
-        new=AsyncMock(
-            return_value=AIGatewayResult(
-                text="<p>BCA AI &amp; ML developer skilled in Python, FastAPI, MongoDB, and React with tested API delivery.</p>",
-                provider="groq",
-                model="llama-3.3-70b-versatile",
-                latency_ms=65,
-            )
-        ),
+        "app.api.v1.endpoints.resumes.ai_gateway.generate_json",
+        new=AsyncMock(return_value=assist_mock),
     ):
         ai_assist = await client.post(
             f"/api/v1/resumes/{rid}/ai-assist",
@@ -311,8 +347,8 @@ async def test_phase7_complete_e2e_user_journey_phases_1_to_6(e2e_env):
                 "content": approved["edited_resume"]["summary_html"],
             },
         )
-    assert ai_assist.status_code == 200
-    assert "FastAPI" in ai_assist.json()["improved_content"]
+    assert ai_assist.status_code == 200, ai_assist.text
+    assert "FastAPI" in ai_assist.json()["suggested_content"]
 
     ats_resp = await client.post(
         f"/api/v1/resumes/{rid}/ats-analyze",
@@ -340,11 +376,11 @@ async def test_phase7_complete_e2e_user_journey_phases_1_to_6(e2e_env):
             "version_label": "v1.0 E2E",
         },
     )
-    assert gen_resp.status_code == 200, gen_resp.text
+    assert gen_resp.status_code == 201, gen_resp.text
     gen_doc = gen_resp.json()
     assert gen_doc["verification_report"]["verified"] is True
     assert gen_doc["verification_report"]["missing_count"] == 0
-    doc_id = gen_doc["id"]
+    doc_id = gen_doc["document_id"]
 
     pdf_dl = await client.get(f"/api/v1/resumes/{rid}/documents/{doc_id}/download?format=pdf", headers=headers)
     assert pdf_dl.status_code == 200

@@ -14,9 +14,11 @@ from fastapi.responses import JSONResponse
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
-from app.db.mongodb import connect_to_mongo, close_mongo_connection, get_database, _db
+from app.db import mongodb as mongodb_module
+from app.db.mongodb import connect_to_mongo, close_mongo_connection, get_database
 from app.db.indexes import create_indexes
 from app.api.v1.router import api_router
+from app.api.v1.endpoints.auth import ensure_test_user_account
 
 # Configure logging
 logging.basicConfig(
@@ -36,8 +38,9 @@ async def lifespan(app: FastAPI):
     logger.info("🚀 Starting BIMBA AI Backend...")
     try:
         await connect_to_mongo()
-        if _db is not None:
-            await create_indexes(_db)
+        if mongodb_module._db is not None:
+            await create_indexes(mongodb_module._db)
+            await ensure_test_user_account(mongodb_module._db)
     except Exception as exc:
         logger.error("⚠️ Startup database connection warning: %s", exc)
         logger.warning("Backend started with database offline. Please verify MONGODB_URL in backend/.env.")
