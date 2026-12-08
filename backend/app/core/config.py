@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     OPENROUTER_API_KEY: str = ""
 
+    # ── Cloudinary Storage ───────────────────────────────
+    CLOUDINARY_CLOUD_NAME: str = ""
+    CLOUDINARY_API_KEY: str = ""
+    CLOUDINARY_API_SECRET: str = ""
+
     # ── CORS ─────────────────────────────────────────────
     CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
@@ -43,7 +48,11 @@ class Settings(BaseSettings):
             return json.loads(v)
         return v
 
-    model_config = {"env_file": str(_BACKEND_ENV), "env_file_encoding": "utf-8"}
+    model_config = {
+        "env_file": str(_BACKEND_ENV),
+        "env_file_encoding": "utf-8",
+        "extra": "ignore",
+    }
 
 
 # Single shared instance — import this everywhere
