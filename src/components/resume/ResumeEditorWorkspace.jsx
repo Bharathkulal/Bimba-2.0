@@ -104,6 +104,7 @@ export default function ResumeEditorWorkspace({
   onResumeUpdated,
   onBack,
   onOpenAts,
+  onOpenExportStudio,
 }) {
   const [title, setTitle] = useState(resumeRecord.title || '');
   const [targetRole, setTargetRole] = useState(resumeRecord.target_role || '');
@@ -421,8 +422,19 @@ export default function ResumeEditorWorkspace({
               className="px-3 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] hover:border-[#E5C34B]/40 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               {downloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5 text-[#E5C34B]" />}
-              <span>PDF</span>
+              <span>Quick PDF</span>
             </button>
+
+            {onOpenExportStudio && (
+              <button
+                type="button"
+                onClick={onOpenExportStudio}
+                className="px-3 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-orange-500/40 text-xs font-semibold text-orange-400 flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>PDF / DOCX Studio</span>
+              </button>
+            )}
 
             <button
               type="button"

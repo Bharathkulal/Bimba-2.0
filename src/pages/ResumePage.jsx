@@ -25,6 +25,7 @@ import ResumeUploadFlow from '../components/resume/ResumeUploadFlow';
 import Phase2VerificationFlow from '../components/resume/Phase2VerificationFlow';
 import ResumeEditorWorkspace from '../components/resume/ResumeEditorWorkspace';
 import ATSDiagnosticsPanel from '../components/resume/ATSDiagnosticsPanel';
+import DocumentGeneratorStudio from '../components/resume/DocumentGeneratorStudio';
 import ResumePreview from '../components/resume/ResumePreview';
 
 const TEMPLATES = [
@@ -158,6 +159,20 @@ export default function ResumePage({ user }) {
     }
   };
 
+  const handleOpenExportStudio = async (resumeId) => {
+    setBusyId(resumeId);
+    setActionError('');
+    try {
+      const fullDoc = await resumeApi.getResume(resumeId);
+      setActiveResume(fullDoc);
+      setViewMode('export');
+    } catch (err) {
+      setActionError(err.message || 'Could not open PDF/DOCX Export Studio.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDuplicate = async (id) => {
     setBusyId(id);
     setActionError('');
@@ -255,6 +270,21 @@ export default function ResumePage({ user }) {
         }}
         onBack={() => setViewMode('list')}
         onOpenAts={() => setViewMode('ats')}
+        onOpenExportStudio={() => setViewMode('export')}
+      />
+    );
+  }
+
+  if (viewMode === 'export' && activeResume) {
+    return (
+      <DocumentGeneratorStudio
+        resumeRecord={activeResume}
+        onResumeUpdated={(updated) => {
+          setActiveResume(updated);
+          setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+        }}
+        onBack={() => setViewMode('list')}
+        onBackToEditor={() => setViewMode('editor')}
       />
     );
   }
@@ -494,11 +524,11 @@ export default function ResumePage({ user }) {
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => handleDownloadPdf(resume)}
-                        className="p-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-[#A1A1A1] hover:text-white cursor-pointer disabled:opacity-50"
-                        title="Download PDF"
+                        onClick={() => handleOpenExportStudio(resume.id)}
+                        className="px-3 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#E5C34B]/40 text-xs font-semibold text-[#E5C34B] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
-                        <Download className="w-4 h-4" />
+                        <Download className="w-3.5 h-3.5" />
+                        <span>PDF / DOCX</span>
                       </button>
                       <button
                         type="button"

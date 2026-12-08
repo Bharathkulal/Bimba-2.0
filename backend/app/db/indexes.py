@@ -111,4 +111,11 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
         name="idx_saved_jobs_user_job"
     )
 
+    # ── generated_documents (Phase 5) ────────────────────────────────
+    await _safe_create_index(
+        db.generated_documents,
+        [("user_id", ASCENDING), ("resume_id", ASCENDING), ("created_at", DESCENDING)],
+        name="idx_gendocs_user_resume_created"
+    )
+
     logger.info("✅ All database indexes created successfully.")

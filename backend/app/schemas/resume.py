@@ -137,11 +137,24 @@ class CustomSection(BaseModel):
 
 
 class FormattingConfig(BaseModel):
-    template_id: Literal["technical-ats", "executive-classic", "modern-minimal"] = "technical-ats"
+    template_id: str = "technical-developer"
+    page_size: Literal["A4"] = "A4"
+    margin_size: Literal["narrow", "standard", "wide"] = "standard"
+    header_spacing: Literal["compact", "normal", "spacious"] = "normal"
+    footer_spacing: Literal["compact", "normal", "spacious"] = "normal"
     font_family: Literal["inter", "georgia", "merriweather", "roboto", "mono"] = "inter"
     font_size: Literal["compact", "standard", "relaxed"] = "standard"
-    accent_color: str = "#B8860B"
+    heading_size: Literal["compact", "standard", "large"] = "standard"
+    line_spacing: Literal["compact", "normal", "relaxed"] = "normal"
+    text_alignment: Literal["left", "justify"] = "left"
+    accent_color: str = "#EA580C"
+    heading_style: Literal["uppercase", "titlecase", "accent-bar"] = "uppercase"
+    divider_style: Literal["line", "thick", "subtle", "none"] = "line"
+    bullet_style: Literal["disc", "square", "hyphen", "chevron"] = "disc"
+    header_design: Literal["centered", "left", "split"] = "left"
     section_spacing: Literal["tight", "normal", "spacious"] = "normal"
+    hidden_sections: List[str] = Field(default_factory=list)
+    show_page_numbers: bool = True
 
 
 class ResumeData(BaseModel):
@@ -922,3 +935,112 @@ class Phase2ApproveRequest(BaseModel):
 
 
 ResumeResponse.model_rebuild()
+
+
+# ── Phase 5: Multi-Page PDF / DOCX Document Generation & Verification Schemas ─
+
+class TemplateDefinitionSchema(BaseModel):
+    template_id: str
+    name: str
+    category: str
+    description: str
+    best_for: str
+    ats_friendly: bool = True
+    recommended_section_order: List[str] = Field(default_factory=list)
+    default_font_family: str = "inter"
+    default_accent_color: str = "#111827"
+    header_design: str = "left"
+    heading_style: str = "uppercase"
+    divider_style: str = "line"
+    bullet_style: str = "disc"
+    section_spacing: str = "normal"
+    preview_layout: str = "classic"
+
+
+class DocumentCustomizationRequest(BaseModel):
+    formatting: FormattingConfig
+    section_order: Optional[List[str]] = None
+
+
+DocumentItemVerificationStatus = Literal[
+    "successfully_included",
+    "included_with_formatting_changes",
+    "missing",
+    "potentially_truncated",
+    "unreadable_or_unsupported",
+]
+
+
+class DocumentVerificationItem(BaseModel):
+    section: str
+    label: str
+    expected_text: str
+    pdf_status: DocumentItemVerificationStatus
+    docx_status: DocumentItemVerificationStatus
+    detail: str = ""
+
+
+class DocumentVerificationReport(BaseModel):
+    verified: bool = False
+    pdf_valid: bool = False
+    docx_valid: bool = False
+    docx_editable: bool = False
+    pdf_page_count: int = 0
+    docx_estimated_pages: int = 0
+    pdf_word_count: int = 0
+    docx_word_count: int = 0
+    total_checked_items: int = 0
+    successfully_included_count: int = 0
+    formatting_changed_count: int = 0
+    missing_count: int = 0
+    truncated_count: int = 0
+    unreadable_count: int = 0
+    affected_sections: List[str] = Field(default_factory=list)
+    issues: List[str] = Field(default_factory=list)
+    items: List[DocumentVerificationItem] = Field(default_factory=list)
+
+
+class DocumentGenerationStage(BaseModel):
+    key: str
+    label: str
+    status: Literal["pending", "in_progress", "completed", "failed"] = "pending"
+    detail: str = ""
+    timestamp: Optional[str] = None
+
+
+class GeneratedDocumentMetadata(BaseModel):
+    document_id: str
+    resume_id: str
+    user_id: str
+    resume_version: str
+    template_id: str
+    formats_available: List[str] = Field(default_factory=lambda: ["pdf", "docx"])
+    pdf_filename: str
+    docx_filename: str
+    page_count: int = 1
+    pdf_size_bytes: int = 0
+    docx_size_bytes: int = 0
+    customization: FormattingConfig
+    section_order: List[str] = Field(default_factory=list)
+    verification_status: Literal["verified", "verification_failed", "pending"] = "pending"
+    verification_report: Optional[DocumentVerificationReport] = None
+    created_at: str
+
+
+class DocumentGenerationStatusResponse(BaseModel):
+    resume_id: str
+    status: Literal["idle", "generating", "completed", "failed"] = "idle"
+    error: Optional[str] = None
+    stages: List[DocumentGenerationStage] = Field(default_factory=list)
+    latest_document: Optional[GeneratedDocumentMetadata] = None
+
+
+class DocumentPreviewResponse(BaseModel):
+    document_id: str
+    resume_id: str
+    template_id: str
+    page_count: int
+    pages: List[str] = Field(default_factory=list)  # Ordered base64 PNG data URIs rendered directly from actual PDF bytes
+    pdf_filename: str
+    docx_filename: str
+    verification_report: Optional[DocumentVerificationReport] = None

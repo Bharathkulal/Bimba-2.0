@@ -26,12 +26,15 @@ from __future__ import annotations
 import json
 import logging
 import re
+import uuid
+from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.api.v1.endpoints.auth import get_current_user
@@ -46,8 +49,15 @@ from app.schemas.resume import (
     ATSCategoryDetail,
     ATSSuggestion,
     ContentVerificationReport,
+    DocumentCustomizationRequest,
+    DocumentGenerationStage,
+    DocumentGenerationStatusResponse,
+    DocumentPreviewResponse,
+    DocumentVerificationReport,
     ExtractedPage,
+    FormattingConfig,
     FormattingIssue,
+    GeneratedDocumentMetadata,
     OriginalResumeMetadata,
     Phase1ConfirmRequest,
     Phase1ExtractResponse,
@@ -66,13 +76,17 @@ from app.schemas.resume import (
     ResumeUpdate,
     ResumeVersionSnapshot,
     SourceMappingEntry,
+    TemplateDefinitionSchema,
     UploadConfirmRequest,
     UploadParsePreviewResponse,
     legacy_sections_to_resume_data,
 )
 from app.services.ai_service import AIGatewayUnavailableError, ai_gateway
 from app.services.ats_scorer import analyze_resume_ats
-from app.services.pdf_generator import generate_resume_pdf
+from app.services.document_templates import TEMPLATES_LIST, resolve_template_spec
+from app.services.document_verifier import verify_generated_documents
+from app.services.docx_generator import generate_resume_docx
+from app.services.pdf_generator import generate_resume_pdf, render_pdf_pages_as_png_data_uris
 from app.services.phase2_parser import (
     apply_resolutions_to_parsed,
     build_content_verification_report,
@@ -235,6 +249,14 @@ async def list_resumes(
     user_id = str(current_user["_id"])
     cursor = db.resumes.find({"user_id": user_id}).sort([("is_default", -1), ("updated_at", -1)])
     return [_doc_to_response(doc) async for doc in cursor]
+
+
+@router.get("/templates", response_model=List[TemplateDefinitionSchema])
+async def list_resume_templates(
+    current_user: dict = Depends(get_current_user),
+):
+    """Return all registered Phase 5 PDF/DOCX resume templates."""
+    return [TemplateDefinitionSchema(**asdict(t)) for t in TEMPLATES_LIST]
 
 
 # ── POST / (create from scratch) ───────────────────────────────────────────────
@@ -1611,4 +1633,352 @@ async def approve_phase2_parsed_resume(
     saved = await _get_owned_resume_doc(db, resume_id, user_id)
     logger.info("User %s explicitly approved Phase 2 parsed data for resume %s", user_id, resume_id)
     return _doc_to_response(saved)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PHASE 5: MULTI-PAGE PDF / DOCX GENERATION STUDIO & VERIFICATION
+# ══════════════════════════════════════════════════════════════════════════════
+
+_GENERATED_DOCS_ROOT = Path(__file__).resolve().parents[4] / "generated_docs"
+
+
+def _build_initial_gen_stages() -> List[DocumentGenerationStage]:
+    return [
+        DocumentGenerationStage(key="preparing_data", label="Preparing resume data", status="pending"),
+        DocumentGenerationStage(key="applying_template", label="Applying template", status="pending"),
+        DocumentGenerationStage(key="calculating_layout", label="Calculating page layout", status="pending"),
+        DocumentGenerationStage(key="generating_pdf", label="Generating PDF", status="pending"),
+        DocumentGenerationStage(key="generating_docx", label="Generating DOCX", status="pending"),
+        DocumentGenerationStage(key="verifying_documents", label="Verifying generated documents", status="pending"),
+    ]
+
+
+def _make_owner_filenames(resume_data: ResumeData, fallback_title: str) -> tuple[str, str]:
+    candidate_name = (resume_data.personal_info.full_name or "").strip() or fallback_title or "Resume"
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", candidate_name).strip("_") or "Resume"
+    return f"{safe}_Resume.pdf", f"{safe}_Resume.docx"
+
+
+def _doc_meta_from_mongo(d: dict) -> GeneratedDocumentMetadata:
+    created = d.get("created_at")
+    ver_rep = d.get("verification_report")
+    return GeneratedDocumentMetadata(
+        document_id=str(d.get("document_id") or d.get("_id")),
+        resume_id=str(d["resume_id"]),
+        user_id=str(d["user_id"]),
+        resume_version=str(d.get("resume_version") or "v1.0"),
+        template_id=str(d.get("template_id") or "ats-friendly"),
+        formats_available=d.get("formats_available") or ["pdf", "docx"],
+        pdf_filename=str(d.get("pdf_filename") or "Resume.pdf"),
+        docx_filename=str(d.get("docx_filename") or "Resume.docx"),
+        page_count=int(d.get("page_count") or 1),
+        pdf_size_bytes=int(d.get("pdf_size_bytes") or 0),
+        docx_size_bytes=int(d.get("docx_size_bytes") or 0),
+        customization=FormattingConfig.model_validate(d.get("customization") or {}),
+        section_order=d.get("section_order") or [],
+        verification_status=str(d.get("verification_status") or "pending"),  # type: ignore[arg-type]
+        verification_report=DocumentVerificationReport.model_validate(ver_rep) if ver_rep else None,
+        created_at=created.isoformat() if hasattr(created, "isoformat") else str(created),
+    )
+
+
+@router.put("/{resume_id}/customization", response_model=ResumeResponse)
+async def save_resume_customization(
+    resume_id: str,
+    payload: DocumentCustomizationRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Save template preferences, typography, colors, margins, and section ordering."""
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    edited_data = _extract_edited_resume_data(doc)
+    edited_data.formatting = payload.formatting
+    if payload.section_order:
+        edited_data.section_order = payload.section_order
+
+    updated = await db.resumes.find_one_and_update(
+        {"_id": _resolve_id(resume_id), "user_id": user_id},
+        {
+            "$set": {
+                "edited_resume": edited_data.model_dump(),
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+        return_document=True,
+    )
+    return _doc_to_response(updated)
+
+
+@router.post("/{resume_id}/documents/preview-live", response_model=DocumentPreviewResponse)
+async def preview_live_document(
+    resume_id: str,
+    payload: Optional[DocumentCustomizationRequest] = None,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Render live A4 multi-page PNG previews directly from ReportLab PDF output + PyMuPDF."""
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    resume_data = _extract_edited_resume_data(doc)
+    if payload:
+        resume_data.formatting = payload.formatting
+        if payload.section_order:
+            resume_data.section_order = payload.section_order
+
+    pdf_bytes = generate_resume_pdf(resume_data)
+    page_count, page_uris = render_pdf_pages_as_png_data_uris(pdf_bytes, zoom=1.35)
+    pdf_name, docx_name = _make_owner_filenames(resume_data, doc.get("title") or "Resume")
+
+    return DocumentPreviewResponse(
+        document_id="live-preview",
+        resume_id=resume_id,
+        template_id=resolve_template_spec(resume_data.formatting.template_id).template_id,
+        page_count=page_count,
+        pages=page_uris,
+        pdf_filename=pdf_name,
+        docx_filename=docx_name,
+        verification_report=None,
+    )
+
+
+@router.get("/{resume_id}/documents/status", response_model=DocumentGenerationStatusResponse)
+async def get_document_generation_status(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    latest_doc_cursor = db.generated_documents.find({"resume_id": resume_id, "user_id": user_id}).sort("created_at", -1).limit(1)
+    latest_list = [d async for d in latest_doc_cursor]
+    stages_raw = doc.get("phase5_generation_stages") or [s.model_dump() for s in _build_initial_gen_stages()]
+    return DocumentGenerationStatusResponse(
+        resume_id=resume_id,
+        status=doc.get("phase5_generation_status") or "idle",
+        error=doc.get("phase5_generation_error"),
+        stages=[DocumentGenerationStage.model_validate(s) for s in stages_raw],
+        latest_document=_doc_meta_from_mongo(latest_list[0]) if latest_list else None,
+    )
+
+
+@router.post("/{resume_id}/documents/generate", response_model=GeneratedDocumentMetadata, status_code=status.HTTP_201_CREATED)
+async def generate_verified_documents(
+    resume_id: str,
+    payload: Optional[DocumentCustomizationRequest] = None,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """
+    Generate BOTH multi-page PDF and editable DOCX from the exact same approved ResumeData,
+    run PyMuPDF + python-docx content verification, persist files securely & store metadata.
+    """
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    if doc.get("phase5_generation_status") == "generating":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document generation is already in progress for this resume.",
+        )
+
+    oid = _resolve_id(resume_id)
+    stages = _build_initial_gen_stages()
+
+    async def _update_stage(key: str, st: str, detail: str = "", gen_status: str = "generating", err: Optional[str] = None):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for s in stages:
+            if s.key == key:
+                s.status = st  # type: ignore[assignment]
+                if detail:
+                    s.detail = detail
+                if st in ("completed", "failed"):
+                    s.timestamp = now_iso
+                break
+        await db.resumes.update_one(
+            {"_id": oid, "user_id": user_id},
+            {
+                "$set": {
+                    "phase5_generation_status": gen_status,
+                    "phase5_generation_error": err,
+                    "phase5_generation_stages": [s.model_dump() for s in stages],
+                }
+            },
+        )
+
+    try:
+        await _update_stage("preparing_data", "in_progress", "Loading approved resume sections.")
+        resume_data = _extract_edited_resume_data(doc)
+        if payload:
+            resume_data.formatting = payload.formatting
+            if payload.section_order:
+                resume_data.section_order = payload.section_order
+            await db.resumes.update_one(
+                {"_id": oid, "user_id": user_id},
+                {"$set": {"edited_resume": resume_data.model_dump(), "updated_at": datetime.now(timezone.utc)}},
+            )
+        await _update_stage("preparing_data", "completed", "Canonical resume sections loaded cleanly.")
+
+        spec = resolve_template_spec(resume_data.formatting.template_id)
+        await _update_stage("applying_template", "completed", f"Applied template '{spec.name}'.")
+        await _update_stage("calculating_layout", "completed", f"A4 {resume_data.formatting.margin_size} margins, {len(resume_data.section_order)} sections.")
+
+        await _update_stage("generating_pdf", "in_progress", "Rendering selectable multi-page PDF via ReportLab.")
+        pdf_bytes = generate_resume_pdf(resume_data)
+        await _update_stage("generating_pdf", "completed", f"Generated PDF ({len(pdf_bytes)} bytes).")
+
+        await _update_stage("generating_docx", "in_progress", "Building editable Microsoft Word DOCX.")
+        docx_bytes = generate_resume_docx(resume_data)
+        await _update_stage("generating_docx", "completed", f"Generated DOCX ({len(docx_bytes)} bytes).")
+
+        await _update_stage("verifying_documents", "in_progress", "Comparing PDF & DOCX extracted text against approved data.")
+        ver_report = verify_generated_documents(resume_data, pdf_bytes, docx_bytes)
+        await _update_stage(
+            "verifying_documents",
+            "completed" if ver_report.verified else "failed",
+            f"Verified {ver_report.successfully_included_count}/{ver_report.total_checked_items} items across {ver_report.pdf_page_count} page(s)."
+            if ver_report.verified
+            else f"Verification flagged {ver_report.missing_count} missing and {ver_report.truncated_count} truncated item(s).",
+            gen_status="completed",
+        )
+    except Exception as exc:
+        logger.exception("Document generation failed for resume %s: %s", resume_id, exc)
+        await _update_stage("verifying_documents", "failed", str(exc), gen_status="failed", err=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Document generation failed: {exc}",
+        )
+
+    doc_id = uuid.uuid4().hex[:16]
+    user_dir = _GENERATED_DOCS_ROOT / user_id
+    user_dir.mkdir(parents=True, exist_ok=True)
+    pdf_path = user_dir / f"{doc_id}.pdf"
+    docx_path = user_dir / f"{doc_id}.docx"
+    pdf_path.write_bytes(pdf_bytes)
+    docx_path.write_bytes(docx_bytes)
+
+    pdf_name, docx_name = _make_owner_filenames(resume_data, doc.get("title") or "Resume")
+    now = datetime.now(timezone.utc)
+
+    record = {
+        "document_id": doc_id,
+        "resume_id": resume_id,
+        "user_id": user_id,
+        "resume_version": str(doc.get("version") or "v1.0"),
+        "template_id": spec.template_id,
+        "formats_available": ["pdf", "docx"],
+        "pdf_filename": pdf_name,
+        "docx_filename": docx_name,
+        "pdf_path": str(pdf_path),
+        "docx_path": str(docx_path),
+        "page_count": ver_report.pdf_page_count,
+        "pdf_size_bytes": len(pdf_bytes),
+        "docx_size_bytes": len(docx_bytes),
+        "customization": resume_data.formatting.model_dump(),
+        "section_order": resume_data.section_order,
+        "verification_status": "verified" if ver_report.verified else "verification_failed",
+        "verification_report": ver_report.model_dump(),
+        "created_at": now,
+    }
+    await db.generated_documents.insert_one(record)
+    return _doc_meta_from_mongo(record)
+
+
+@router.get("/{resume_id}/documents", response_model=List[GeneratedDocumentMetadata])
+async def list_generated_documents(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """List all versioned generated documents for this resume (newest first)."""
+    user_id = str(current_user["_id"])
+    await _get_owned_resume_doc(db, resume_id, user_id)
+    cursor = db.generated_documents.find({"resume_id": resume_id, "user_id": user_id}).sort("created_at", -1)
+    return [_doc_meta_from_mongo(d) async for d in cursor]
+
+
+async def _get_owned_generated_doc(
+    db: AsyncIOMotorDatabase, resume_id: str, doc_id: str, user_id: str
+) -> dict:
+    await _get_owned_resume_doc(db, resume_id, user_id)
+    record = await db.generated_documents.find_one(
+        {"document_id": doc_id, "resume_id": resume_id, "user_id": user_id}
+    )
+    if not record:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Generated document not found.")
+    return record
+
+
+@router.get("/{resume_id}/documents/{document_id}", response_model=GeneratedDocumentMetadata)
+async def get_generated_document_metadata(
+    resume_id: str,
+    document_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    record = await _get_owned_generated_doc(db, resume_id, document_id, str(current_user["_id"]))
+    return _doc_meta_from_mongo(record)
+
+
+@router.get("/{resume_id}/documents/{document_id}/preview", response_model=DocumentPreviewResponse)
+async def preview_generated_document(
+    resume_id: str,
+    document_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    record = await _get_owned_generated_doc(db, resume_id, document_id, str(current_user["_id"]))
+    pdf_path = Path(record["pdf_path"])
+    if not pdf_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Generated PDF file is missing on server.")
+    pdf_bytes = pdf_path.read_bytes()
+    page_count, page_uris = render_pdf_pages_as_png_data_uris(pdf_bytes, zoom=1.4)
+    ver_raw = record.get("verification_report")
+    return DocumentPreviewResponse(
+        document_id=document_id,
+        resume_id=resume_id,
+        template_id=str(record.get("template_id") or "ats-friendly"),
+        page_count=page_count,
+        pages=page_uris,
+        pdf_filename=str(record.get("pdf_filename") or "Resume.pdf"),
+        docx_filename=str(record.get("docx_filename") or "Resume.docx"),
+        verification_report=DocumentVerificationReport.model_validate(ver_raw) if ver_raw else None,
+    )
+
+
+@router.get("/{resume_id}/documents/{document_id}/download")
+async def download_generated_document(
+    resume_id: str,
+    document_id: str,
+    format: Literal["pdf", "docx"] = Query("pdf"),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Download validated PDF or DOCX exclusively for its authenticated owner."""
+    record = await _get_owned_generated_doc(db, resume_id, document_id, str(current_user["_id"]))
+    if format == "pdf":
+        file_path = Path(record["pdf_path"])
+        filename = str(record.get("pdf_filename") or "Resume.pdf")
+        media_type = "application/pdf"
+        expected_sig = b"%PDF-"
+    else:
+        file_path = Path(record["docx_path"])
+        filename = str(record.get("docx_filename") or "Resume.docx")
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        expected_sig = b"PK\x03\x04"
+
+    if not file_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Generated {format.upper()} file missing.")
+    content = file_path.read_bytes()
+    if not content.startswith(expected_sig):
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Stored {format.upper()} failed validation.")
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
 

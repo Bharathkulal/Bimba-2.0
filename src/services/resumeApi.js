@@ -340,6 +340,82 @@ export const resumeApi = {
     });
   },
 
+  // ── Phase 5: Multi-Page PDF / DOCX Generation Studio ─────────────────────
+  getTemplates() {
+    return request('/api/v1/resumes/templates');
+  },
+
+  saveCustomization(id, payload) {
+    return request(`/api/v1/resumes/${id}/customization`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  previewLiveDocument(id, payload = null) {
+    return request(`/api/v1/resumes/${id}/documents/preview-live`, {
+      method: 'POST',
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+  },
+
+  generateDocument(id, payload = null) {
+    return request(`/api/v1/resumes/${id}/documents/generate`, {
+      method: 'POST',
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+  },
+
+  getGenerationStatus(id) {
+    return request(`/api/v1/resumes/${id}/documents/status`);
+  },
+
+  listGeneratedDocuments(id) {
+    return request(`/api/v1/resumes/${id}/documents`);
+  },
+
+  getGeneratedDocumentPreview(id, docId) {
+    return request(`/api/v1/resumes/${id}/documents/${docId}/preview`);
+  },
+
+  async downloadGeneratedFile(id, docId, format = 'pdf', fallbackName = 'Resume') {
+    const token = getAuthToken();
+    if (!token) throw new ApiError('Authentication required.', 401);
+
+    const res = await fetch(
+      `${API_BASE_URL}/api/v1/resumes/${id}/documents/${docId}/download?format=${format}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (res.status === 401) {
+      clearSession();
+      throw new ApiError('Session expired. Please sign in again.', 401);
+    }
+    if (!res.ok) {
+      let detail = `Download failed (${res.status})`;
+      try {
+        const j = await res.json();
+        if (typeof j?.detail === 'string') detail = j.detail;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(detail, res.status);
+    }
+
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match ? match[1] : `${fallbackName}.${format}`;
+
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', filename);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
   async downloadResumePdf(id, filenameFallback = 'resume.pdf') {
     const token = getAuthToken();
     if (!token) {
