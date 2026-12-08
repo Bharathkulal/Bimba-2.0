@@ -14,9 +14,10 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field
 
 from app.api.v1.endpoints.auth import get_current_user
-from app.api.v1.endpoints.jobs import JobOut, list_jobs
+from app.api.v1.endpoints.jobs import _query_matched_jobs
 from app.api.v1.endpoints.profile import compute_profile_completion
 from app.db.mongodb import get_database
+from app.schemas.jobs import JobOut
 from app.schemas.resume import ResumeData, legacy_sections_to_resume_data
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -87,16 +88,10 @@ async def get_dashboard_summary(
         )
 
     # Real matched jobs & internships from MongoDB
-    all_jobs = await list_jobs(
-        q=None,
-        job_type=None,
-        work_mode=None,
-        location=None,
-        saved_only=False,
-        applied_only=False,
-        auto_sync=False,
+    all_jobs = await _query_matched_jobs(
         current_user=current_user,
         db=db,
+        auto_sync=False,
     )
     rec_jobs = [j for j in all_jobs if j.job_type != "Internship"][:4]
     rec_internships = [j for j in all_jobs if j.job_type == "Internship"][:4]

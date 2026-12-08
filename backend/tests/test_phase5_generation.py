@@ -323,11 +323,11 @@ async def test_phase5_all_6_templates_pdf_docx_verification_preview_and_versions
 def test_phase5_ten_plus_page_multipage_generation_and_verifier_catches_omissions():
     """
     Stress test 10+ page multi-page PDF & DOCX generation + verify DocumentVerifier catches missing content cleanly:
-      - Builds huge resume (22 detailed experiences + 12 long projects) -> renders >= 10 readable A4 pages
+      - Builds huge resume (36 detailed experiences + 18 long projects) -> renders >= 10 readable A4 pages
       - Verifies BOTH PDF & DOCX include 100% of items without truncation (`verified=True`)
       - Verifies verifier detects missing items cleanly (`verified=False`) if compared against altered data
     """
-    large_dict = _build_rich_multipage_resume_data(num_experiences=22, num_projects=12)
+    large_dict = _build_rich_multipage_resume_data(num_experiences=36, num_projects=18)
     large_resume = ResumeData.model_validate({
         **large_dict,
         "formatting": FormattingConfig(template_id="professional-classic").model_dump(),

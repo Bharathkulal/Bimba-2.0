@@ -1,67 +1,58 @@
 """
 app/api/v1/endpoints/jobs.py
 ----------------------------
-Real Jobs & Internships API backed by MongoDB (`db.jobs`, `db.saved_jobs`,
-`db.applications`) and live public job aggregators (Remotive, Arbeitnow, The Muse).
+Phase 6: AI-Powered Job & Internship Matching API backed by MongoDB
+(`db.jobs`, `db.saved_jobs`, `db.applications`, `db.user_profiles`, `db.resumes`)
+and real verified job providers (Remotive, Arbeitnow, The Muse, JSearch, Adzuna).
 
 Strict No-Fabrication Policy:
-- Never generates fake job postings or fake companies.
-- Calculates skill match % from the authenticated user's actual resume & profile skills.
+  - Never creates fake job postings, fake companies, invented salaries, or unverified links.
+  - Compares each real listing against verified approved/edited resume data using the
+    transparent 5-category matching engine (35 Skills / 15 Education / 20 Projects & Experience /
+    15 Career Preferences / 15 Experience Level).
 """
 from __future__ import annotations
 
 import logging
-import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set
 
-import httpx
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
-from pydantic import BaseModel, Field
 
 from app.api.v1.endpoints.auth import get_current_user
 from app.db.mongodb import get_database
-from app.schemas.resume import ResumeData, legacy_sections_to_resume_data
-from app.services.ats_scorer import KNOWN_TECH_KEYWORDS, strip_html
+from app.schemas.jobs import (
+    AIJobDeepAnalysisResponse,
+    ApplyRequest,
+    CAREER_ROLE_SUGGESTIONS,
+    CareerPreferencesPayload,
+    CareerPreferencesResponse,
+    JobOut,
+    JobProviderStatus,
+    JobSyncResponse,
+    LOCATION_SUGGESTIONS,
+    ResumeIntelligenceOut,
+    UpdateApplicationRequest,
+)
+from app.services.job_matching_engine import (
+    canonical_skill,
+    extract_resume_intelligence,
+    load_active_user_resume_doc,
+    run_ai_deep_job_analysis,
+    score_and_explain_job,
+)
+from app.services.job_sources import (
+    build_normalized_job,
+    deduplicate_job_listings,
+    fetch_live_jobs_from_providers,
+    get_provider_configurations,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/jobs", tags=["Jobs & Internships"])
-
-
-class JobOut(BaseModel):
-    id: str
-    title: str
-    company_name: str
-    location: str
-    job_type: str  # "Full-Time" | "Internship" | "Contract"
-    work_mode: str  # "Remote" | "Hybrid" | "On-site"
-    salary: str = ""
-    description: str = ""
-    skills_required: List[str] = Field(default_factory=list)
-    external_url: str = ""
-    source: str = "mongodb"
-    posted_at: str = ""
-    match_percentage: Optional[int] = None
-    matched_skills: List[str] = Field(default_factory=list)
-    missing_skills: List[str] = Field(default_factory=list)
-    is_saved: bool = False
-    is_applied: bool = False
-    application_status: Optional[str] = None
-
-
-class JobSyncResponse(BaseModel):
-    fetched_count: int
-    upserted_count: int
-    sources_succeeded: List[str]
-    sources_failed: List[str]
-
-
-class ApplyRequest(BaseModel):
-    resume_id: Optional[str] = None
-    notes: str = ""
 
 
 def _resolve_oid(val: str) -> ObjectId:
@@ -71,152 +62,222 @@ def _resolve_oid(val: str) -> ObjectId:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid job ID.")
 
 
-def _extract_skills_from_text(text: str, explicit_tags: Optional[List[str]] = None) -> List[str]:
-    found: List[str] = []
-    seen: Set[str] = set()
-    for tag in explicit_tags or []:
-        t = str(tag).strip()
-        if t and len(t) <= 32 and t.lower() not in seen:
-            seen.add(t.lower())
-            found.append(t)
-
-    lower = (text or "").lower()
-    for kw in sorted(KNOWN_TECH_KEYWORDS):
-        if kw in seen:
-            continue
-        pattern = r"(?<![a-z0-9])" + re.escape(kw) + r"(?![a-z0-9])"
-        if re.search(pattern, lower):
-            seen.add(kw)
-            found.append(kw.upper() if len(kw) <= 3 else kw.title())
-    return found[:12]
-
-
-def _clean_html_summary(raw_html: str) -> str:
-    txt, _ = strip_html(raw_html or "")
-    return txt[:1800]
-
-
-async def _get_user_skill_corpus(db: AsyncIOMotorDatabase, user_id: str) -> tuple[Set[str], str]:
-    skills_lower: Set[str] = set()
-    corpus_parts: List[str] = []
-
-    profile = await db.user_profiles.find_one({"user_id": user_id}) or {}
-    for sk in profile.get("skills") or []:
-        s = str(sk).strip().lower()
-        if s:
-            skills_lower.add(s)
-
-    resume_doc = await db.resumes.find_one(
-        {"user_id": user_id},
-        sort=[("is_default", -1), ("updated_at", -1)],
+def _profile_to_preferences(profile: Optional[dict]) -> CareerPreferencesPayload:
+    p = profile or {}
+    return CareerPreferencesPayload(
+        career_interests=[str(s).strip() for s in (p.get("career_interests") or []) if str(s).strip()],
+        preferred_locations=[str(s).strip() for s in (p.get("preferred_locations") or []) if str(s).strip()],
+        employment_types=[str(s).strip() for s in (p.get("employment_types") or []) if str(s).strip()],
+        work_modes=[str(s).strip() for s in (p.get("work_modes") or []) if str(s).strip()],
+        preferred_work_mode=str(p.get("preferred_work_mode") or "Any"),
+        experience_level=str(p.get("experience_level") or ""),
+        expected_salary_or_stipend=str(p.get("expected_salary_or_stipend") or ""),
+        preferred_industries=[str(s).strip() for s in (p.get("preferred_industries") or []) if str(s).strip()],
+        company_size=str(p.get("company_size") or ""),
+        willing_to_relocate=p.get("willing_to_relocate"),
+        preferred_technologies=[str(s).strip() for s in (p.get("preferred_technologies") or []) if str(s).strip()],
+        career_goals=str(p.get("career_goals") or ""),
     )
-    if resume_doc:
-        if resume_doc.get("edited_resume"):
-            rd = ResumeData.model_validate(resume_doc["edited_resume"])
-        elif resume_doc.get("structured_resume_data"):
-            rd = ResumeData.model_validate(resume_doc["structured_resume_data"])
-        else:
-            rd = legacy_sections_to_resume_data(resume_doc.get("sections") or {})
-
-        for sk in rd.technical_skills.flattened_unique():
-            skills_lower.add(sk.lower())
-        corpus_parts.append(rd.personal_info.headline)
-        corpus_parts.append(strip_html(rd.summary_html)[0])
-        for exp in rd.experience:
-            corpus_parts.append(strip_html(exp.description_html)[0])
-        for proj in rd.projects:
-            corpus_parts.append(" ".join(proj.tech_stack))
-            corpus_parts.append(strip_html(proj.description_html)[0])
-
-    return skills_lower, " ".join(corpus_parts).lower()
 
 
-async def _fetch_live_jobs_from_apis() -> tuple[List[dict], List[str], List[str]]:
-    """
-    Fetch genuine open positions from public no-auth job board APIs:
-      1. Remotive (Software/Tech remote jobs)
-      2. Arbeitnow (Tech jobs & internships)
-    """
-    collected: List[dict] = []
-    succeeded: List[str] = []
-    failed: List[str] = []
+async def _fetch_live_jobs_from_apis(
+    career_interests: Optional[List[str]] = None,
+    preferred_locations: Optional[List[str]] = None,
+) -> tuple[List[dict], List[str], List[str]]:
+    """Backward-compatible wrapper returning (jobs, succeeded, failed)."""
+    jobs, succeeded, failed, _statuses, _dups = await fetch_live_jobs_from_providers(
+        career_interests=career_interests,
+        preferred_locations=preferred_locations,
+    )
+    return jobs, succeeded, failed
+
+
+def _ensure_normalized_shape(raw_job: dict) -> dict:
+    """Normalize any minimal dict (e.g. legacy DB docs or mocked test rows) without altering set fields."""
+    if "experience_requirements" in raw_job and "salary_display" in raw_job and "sources" in raw_job:
+        return raw_job
+    normalized = build_normalized_job(
+        external_id=str(raw_job.get("external_id") or raw_job.get("_id") or ""),
+        title=str(raw_job.get("title") or ""),
+        company_name=str(raw_job.get("company_name") or raw_job.get("company") or ""),
+        location=str(raw_job.get("location") or ""),
+        description=str(raw_job.get("description") or ""),
+        external_url=str(raw_job.get("external_url") or ""),
+        source=str(raw_job.get("source") or "mongodb"),
+        raw_job_type=str(raw_job.get("job_type") or ""),
+        raw_work_mode=str(raw_job.get("work_mode") or ""),
+        explicit_tags=raw_job.get("skills_required") or [],
+        raw_salary=str(raw_job.get("salary") or ""),
+        company_logo=raw_job.get("company_logo"),
+        posted_at=raw_job.get("posted_at"),
+    )
+    merged = {**normalized, **raw_job}
+    if raw_job.get("skills_required"):
+        merged["skills_required"] = list(raw_job["skills_required"])
+    if raw_job.get("job_type"):
+        merged["job_type"] = raw_job["job_type"]
+    if raw_job.get("work_mode"):
+        merged["work_mode"] = raw_job["work_mode"]
+    if not merged.get("salary_display"):
+        merged["salary_display"] = merged.get("salary") or "Not disclosed"
+    if not merged.get("sources"):
+        merged["sources"] = [merged.get("source") or "mongodb"]
+    return merged
+
+
+def _build_job_out(
+    doc: dict,
+    *,
+    intel: ResumeIntelligenceOut,
+    resume_data: Any,
+    cand_skills: Set[str],
+    cand_corpus: str,
+    preferences: CareerPreferencesPayload,
+    saved_ids: Set[str],
+    app_map: Dict[str, dict],
+) -> JobOut:
+    norm = _ensure_normalized_shape(doc)
+    jid = str(doc["_id"])
+    posted_at = norm.get("posted_at")
+    verified_at = norm.get("last_verified_at") or posted_at
+    app_rec = app_map.get(jid)
+
+    score, matched, missing, breakdown, explanation = score_and_explain_job(
+        job_doc=norm,
+        intel=intel,
+        resume_data=resume_data,
+        candidate_canon_skills=cand_skills,
+        candidate_corpus=cand_corpus,
+        preferences=preferences,
+    )
+
+    return JobOut(
+        id=jid,
+        title=str(norm.get("title") or ""),
+        company_name=str(norm.get("company_name") or ""),
+        company_logo=norm.get("company_logo"),
+        location=str(norm.get("location") or "Not disclosed"),
+        job_type=str(norm.get("job_type") or "Full-Time"),
+        work_mode=str(norm.get("work_mode") or "On-site"),
+        salary=str(norm.get("salary") or ""),
+        salary_display=str(norm.get("salary_display") or norm.get("salary") or "Not disclosed"),
+        currency=norm.get("currency"),
+        min_salary_numeric=norm.get("min_salary_numeric"),
+        max_salary_numeric=norm.get("max_salary_numeric"),
+        description=str(norm.get("description") or ""),
+        skills_required=[str(s).strip() for s in (norm.get("skills_required") or []) if str(s).strip()],
+        preferred_skills=[str(s).strip() for s in (norm.get("preferred_skills") or []) if str(s).strip()],
+        experience_requirements=str(norm.get("experience_requirements") or "Not disclosed"),
+        experience_level=str(norm.get("experience_level") or "Not disclosed"),
+        fresher_friendly=bool(norm.get("fresher_friendly", False)),
+        education_requirements=str(norm.get("education_requirements") or "Not disclosed"),
+        external_url=str(norm.get("external_url") or ""),
+        original_listing_url=str(norm.get("original_listing_url") or norm.get("external_url") or ""),
+        source=str(norm.get("source") or "mongodb"),
+        sources=[str(s) for s in (norm.get("sources") or [norm.get("source") or "mongodb"])],
+        posted_at=posted_at.isoformat() if hasattr(posted_at, "isoformat") else str(posted_at or ""),
+        expiry_date=norm.get("expiry_date"),
+        last_verified_at=verified_at.isoformat() if hasattr(verified_at, "isoformat") else str(verified_at or ""),
+        listing_status=str(norm.get("listing_status") or "active"),
+        match_percentage=score,
+        matched_skills=matched,
+        missing_skills=missing,
+        score_breakdown=breakdown,
+        match_explanation=explanation,
+        is_saved=jid in saved_ids,
+        is_applied=app_rec is not None,
+        application_status=str(app_rec.get("status") or "Applied") if app_rec else None,
+        application_notes=str(app_rec.get("notes") or "") if app_rec else None,
+    )
+
+
+# ── Literal Routes First ──────────────────────────────────────────────────────
+
+@router.get("/sources", response_model=List[JobProviderStatus])
+async def get_job_sources_status(
+    current_user: dict = Depends(get_current_user),
+):
+    """Inspect real job & internship provider availability and credential configuration."""
+    return get_provider_configurations()
+
+
+@router.get("/preferences", response_model=CareerPreferencesResponse)
+async def get_career_preferences(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    profile = await db.user_profiles.find_one({"user_id": user_id}) or {}
+    prefs = _profile_to_preferences(profile)
+    ts = profile.get("updated_at")
+    return CareerPreferencesResponse(
+        user_id=user_id,
+        **prefs.model_dump(),
+        updated_at=ts.isoformat() if hasattr(ts, "isoformat") else str(ts or ""),
+    )
+
+
+@router.put("/preferences", response_model=CareerPreferencesResponse)
+async def update_career_preferences(
+    payload: CareerPreferencesPayload,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
     now = datetime.now(timezone.utc)
+    cleaned = {
+        "user_id": user_id,
+        "career_interests": [s.strip() for s in payload.career_interests if s.strip()],
+        "preferred_locations": [s.strip() for s in payload.preferred_locations if s.strip()],
+        "employment_types": [s.strip() for s in payload.employment_types if s.strip()],
+        "work_modes": [s.strip() for s in payload.work_modes if s.strip()],
+        "preferred_work_mode": payload.preferred_work_mode.strip() or (payload.work_modes[0] if len(payload.work_modes) == 1 else "Any"),
+        "experience_level": payload.experience_level.strip(),
+        "expected_salary_or_stipend": payload.expected_salary_or_stipend.strip(),
+        "preferred_industries": [s.strip() for s in payload.preferred_industries if s.strip()],
+        "company_size": payload.company_size.strip(),
+        "willing_to_relocate": payload.willing_to_relocate,
+        "preferred_technologies": [s.strip() for s in payload.preferred_technologies if s.strip()],
+        "career_goals": payload.career_goals.strip(),
+        "updated_at": now,
+    }
+    await db.user_profiles.update_one(
+        {"user_id": user_id},
+        {"$set": cleaned, "$setOnInsert": {"created_at": now}},
+        upsert=True,
+    )
+    return CareerPreferencesResponse(
+        user_id=user_id,
+        **CareerPreferencesPayload.model_validate(cleaned).model_dump(),
+        updated_at=now.isoformat(),
+    )
 
-    async with httpx.AsyncClient(timeout=12.0) as client:
-        # 1. Remotive API
-        try:
-            r = await client.get("https://remotive.com/api/remote-jobs", params={"limit": 30})
-            if r.status_code == 200:
-                items = r.json().get("jobs") or []
-                for item in items[:30]:
-                    title = str(item.get("title") or "").strip()
-                    company = str(item.get("company_name") or "").strip()
-                    url = str(item.get("url") or "").strip()
-                    if not title or not company or not url:
-                        continue
-                    desc = _clean_html_summary(item.get("description") or "")
-                    jtype_raw = str(item.get("job_type") or "").lower()
-                    job_type = "Internship" if ("intern" in title.lower() or "intern" in jtype_raw) else "Full-Time"
-                    skills = _extract_skills_from_text(f"{title} {desc}", item.get("tags"))
-                    collected.append({
-                        "external_id": f"remotive:{item.get('id')}",
-                        "title": title,
-                        "company_name": company,
-                        "location": str(item.get("candidate_required_location") or "Worldwide"),
-                        "job_type": job_type,
-                        "work_mode": "Remote",
-                        "salary": str(item.get("salary") or ""),
-                        "description": desc,
-                        "skills_required": skills,
-                        "external_url": url,
-                        "source": "Remotive",
-                        "is_active": True,
-                        "posted_at": now,
-                    })
-                succeeded.append("Remotive")
-            else:
-                failed.append(f"Remotive HTTP {r.status_code}")
-        except Exception as exc:
-            failed.append(f"Remotive ({exc})")
 
-        # 2. Arbeitnow API
-        try:
-            r = await client.get("https://www.arbeitnow.com/api/job-board-api")
-            if r.status_code == 200:
-                items = r.json().get("data") or []
-                for item in items[:30]:
-                    title = str(item.get("title") or "").strip()
-                    company = str(item.get("company_name") or "").strip()
-                    url = str(item.get("url") or "").strip()
-                    if not title or not company or not url:
-                        continue
-                    desc = _clean_html_summary(item.get("description") or "")
-                    types = " ".join(item.get("job_types") or []).lower()
-                    is_intern = "intern" in title.lower() or "intern" in types or "werkstudent" in types
-                    is_remote = bool(item.get("remote"))
-                    skills = _extract_skills_from_text(f"{title} {desc}", item.get("tags"))
-                    collected.append({
-                        "external_id": f"arbeitnow:{item.get('slug')}",
-                        "title": title,
-                        "company_name": company,
-                        "location": str(item.get("location") or ("Remote" if is_remote else "On-site")),
-                        "job_type": "Internship" if is_intern else "Full-Time",
-                        "work_mode": "Remote" if is_remote else "On-site",
-                        "salary": "",
-                        "description": desc,
-                        "skills_required": skills,
-                        "external_url": url,
-                        "source": "Arbeitnow",
-                        "is_active": True,
-                        "posted_at": now,
-                    })
-                succeeded.append("Arbeitnow")
-            else:
-                failed.append(f"Arbeitnow HTTP {r.status_code}")
-        except Exception as exc:
-            failed.append(f"Arbeitnow ({exc})")
+@router.get("/preferences/options")
+async def get_preference_options(current_user: dict = Depends(get_current_user)):
+    return {
+        "career_roles": CAREER_ROLE_SUGGESTIONS,
+        "locations": LOCATION_SUGGESTIONS,
+        "employment_types": ["Internship", "Full-Time", "Part-Time", "Contract"],
+        "work_modes": ["Remote", "Hybrid", "On-site"],
+        "experience_levels": ["Student / Fresher", "Entry-level", "Mid-level", "Senior"],
+        "company_sizes": ["Any", "Startup", "Mid-size", "Enterprise"],
+    }
 
-    return collected, succeeded, failed
+
+@router.get("/intelligence", response_model=ResumeIntelligenceOut)
+async def get_resume_intelligence(
+    resume_id: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Extract verified skills, education, projects, experience & signals from the user's approved resume."""
+    user_id = str(current_user["_id"])
+    profile = await db.user_profiles.find_one({"user_id": user_id}) or {}
+    prefs = _profile_to_preferences(profile)
+    resume_doc = await load_active_user_resume_doc(db, user_id, resume_id=resume_id)
+    intel, _rd, _skills, _corpus = extract_resume_intelligence(resume_doc, profile=profile, preferences=prefs)
+    return intel
 
 
 @router.post("/sync", response_model=JobSyncResponse)
@@ -224,140 +285,289 @@ async def sync_live_jobs(
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    """Fetch genuine postings from live job board APIs and upsert into MongoDB `db.jobs`."""
-    jobs, succeeded, failed = await _fetch_live_jobs_from_apis()
-    if not jobs and failed:
+    """
+    Fetch genuine postings from verified public & configured job APIs, normalize,
+    deduplicate across sources, and upsert into MongoDB `db.jobs`.
+    """
+    user_id = str(current_user["_id"])
+    profile = await db.user_profiles.find_one({"user_id": user_id}) or {}
+    prefs = _profile_to_preferences(profile)
+
+    raw_jobs, succeeded, failed = await _fetch_live_jobs_from_apis(
+        career_interests=prefs.career_interests or None,
+        preferred_locations=prefs.preferred_locations or None,
+    )
+    provider_statuses = get_provider_configurations()
+    for st in provider_statuses:
+        if st.provider in succeeded:
+            st.status = "available"
+            st.fetched_count = sum(1 for j in raw_jobs if st.provider in (j.get("sources") or [j.get("source")]))
+        elif any(f.startswith(st.provider) for f in failed):
+            st.status = "error"
+
+    if not raw_jobs and failed:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch live job feeds: {'; '.join(failed)}",
         )
 
+    normalized_jobs = [_ensure_normalized_shape(j) for j in raw_jobs]
+    deduped, dup_merges = deduplicate_job_listings(normalized_jobs)
+
     upserted = 0
-    for j in jobs:
-        ext_id = j["external_id"]
-        existing = await db.jobs.find_one({"external_id": ext_id})
+    for j in deduped:
+        ext_id = j.get("external_id") or ""
+        existing = await db.jobs.find_one({"external_id": ext_id}) if ext_id else None
         if existing:
+            merged_sources = list(dict.fromkeys([*(existing.get("sources") or []), *(j.get("sources") or [])]))
+            j["sources"] = merged_sources
             await db.jobs.update_one({"_id": existing["_id"]}, {"$set": j})
         else:
             await db.jobs.insert_one(j)
             upserted += 1
 
     return JobSyncResponse(
-        fetched_count=len(jobs),
+        fetched_count=len(deduped),
+        deduped_count=dup_merges,
         upserted_count=upserted,
         sources_succeeded=succeeded,
         sources_failed=failed,
+        sources_status=provider_statuses,
     )
 
 
-@router.get("/", response_model=List[JobOut])
-async def list_jobs(
-    q: Optional[str] = Query(None),
-    job_type: Optional[str] = Query(None),  # Full-Time | Internship
-    work_mode: Optional[str] = Query(None),  # Remote | Hybrid | On-site
-    location: Optional[str] = Query(None),
-    saved_only: bool = Query(False),
-    applied_only: bool = Query(False),
-    auto_sync: bool = Query(False),
-    current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
+async def _query_matched_jobs(
+    *,
+    current_user: dict,
+    db: AsyncIOMotorDatabase,
+    q: Optional[str] = None,
+    job_type: Optional[str] = None,
+    work_mode: Optional[str] = None,
+    location: Optional[str] = None,
+    experience_level: Optional[str] = None,
+    min_match: Optional[int] = None,
+    skill: Optional[str] = None,
+    salary_only: bool = False,
+    published_within_days: Optional[int] = None,
+    fresher_only: bool = False,
+    saved_only: bool = False,
+    applied_only: bool = False,
+    sort_by: str = "match",
+    resume_id: Optional[str] = None,
+    auto_sync: bool = False,
+) -> List[JobOut]:
     user_id = str(current_user["_id"])
 
-    # Optionally trigger initial live sync if DB is empty and caller opted in
     if auto_sync:
         count = await db.jobs.count_documents({"is_active": True})
         if count == 0:
             try:
-                jobs_list, _, _ = await _fetch_live_jobs_from_apis()
-                for j in jobs_list:
+                profile_pre = await db.user_profiles.find_one({"user_id": user_id}) or {}
+                prefs_pre = _profile_to_preferences(profile_pre)
+                jobs_list, _, _ = await _fetch_live_jobs_from_apis(
+                    career_interests=prefs_pre.career_interests or None,
+                    preferred_locations=prefs_pre.preferred_locations or None,
+                )
+                deduped_init, _ = deduplicate_job_listings([_ensure_normalized_shape(j) for j in jobs_list])
+                for j in deduped_init:
                     if not await db.jobs.find_one({"external_id": j["external_id"]}):
                         await db.jobs.insert_one(j)
             except Exception as exc:
                 logger.warning("Auto job sync skipped: %s", exc)
 
-    skills_lower, corpus_text = await _get_user_skill_corpus(db, user_id)
+    profile = await db.user_profiles.find_one({"user_id": user_id}) or {}
+    preferences = _profile_to_preferences(profile)
+    resume_doc = await load_active_user_resume_doc(db, user_id, resume_id=resume_id)
+    intel, resume_data, cand_skills, cand_corpus = extract_resume_intelligence(
+        resume_doc, profile=profile, preferences=preferences
+    )
 
     saved_ids: Set[str] = set()
     async for s in db.saved_jobs.find({"user_id": user_id}):
         saved_ids.add(str(s.get("job_id")))
 
-    app_map: Dict[str, str] = {}
+    app_map: Dict[str, dict] = {}
     async for a in db.applications.find({"user_id": user_id}):
-        app_map[str(a.get("job_id"))] = str(a.get("status") or "Applied")
-
-    results: List[JobOut] = []
-    cursor = db.jobs.find({"is_active": True}).sort("posted_at", -1).limit(120)
+        app_map[str(a.get("job_id"))] = a
 
     q_lower = (q or "").strip().lower()
     loc_lower = (location or "").strip().lower()
+    skill_lower = canonical_skill(skill or "") if skill else ""
+    cutoff_dt = (
+        datetime.now(timezone.utc) - timedelta(days=published_within_days)
+        if published_within_days and published_within_days > 0
+        else None
+    )
+
+    results: List[JobOut] = []
+    cursor = db.jobs.find({"is_active": True}).sort("posted_at", -1).limit(160)
 
     async for doc in cursor:
-        jid = str(doc["_id"])
-        title = str(doc.get("title") or "")
-        company = str(doc.get("company_name") or doc.get("company") or "")
-        loc = str(doc.get("location") or "")
-        jtype = str(doc.get("job_type") or "Full-Time")
-        wmode = str(doc.get("work_mode") or ("Remote" if "remote" in loc.lower() else "On-site"))
-        req_skills = [str(s).strip() for s in (doc.get("skills_required") or []) if str(s).strip()]
+        item = _build_job_out(
+            doc,
+            intel=intel,
+            resume_data=resume_data,
+            cand_skills=cand_skills,
+            cand_corpus=cand_corpus,
+            preferences=preferences,
+            saved_ids=saved_ids,
+            app_map=app_map,
+        )
 
-        is_saved = jid in saved_ids
-        app_status = app_map.get(jid)
-        is_applied = app_status is not None
-
-        if saved_only and not is_saved:
+        if saved_only and not item.is_saved:
             continue
-        if applied_only and not is_applied:
+        if applied_only and not item.is_applied:
             continue
-        if job_type and job_type.lower() != "all" and jtype.lower() != job_type.lower():
+        if job_type and job_type.lower() != "all" and item.job_type.lower() != job_type.lower():
             continue
-        if work_mode and work_mode.lower() != "all" and wmode.lower() != work_mode.lower():
+        if work_mode and work_mode.lower() != "all" and item.work_mode.lower() != work_mode.lower():
             continue
-        if loc_lower and loc_lower not in loc.lower():
+        if experience_level and experience_level.lower() != "all":
+            el_l = experience_level.lower()
+            item_el = item.experience_level.lower()
+            if el_l == "fresher" and not (item.fresher_friendly or "fresher" in item_el or "student" in item_el):
+                continue
+            elif el_l != "fresher" and el_l not in item_el:
+                continue
+        if fresher_only and not (item.fresher_friendly or item.job_type == "Internship" or "fresher" in item.experience_level.lower()):
             continue
+        if salary_only and not item.salary:
+            continue
+        if loc_lower and loc_lower not in item.location.lower():
+            continue
+        if skill_lower:
+            all_job_sk = {canonical_skill(s) for s in (item.skills_required + item.preferred_skills)}
+            if skill_lower not in all_job_sk and skill_lower not in item.description.lower():
+                continue
+        if min_match is not None and (item.match_percentage or 0) < min_match:
+            continue
+        if cutoff_dt is not None and item.posted_at:
+            try:
+                pdt = datetime.fromisoformat(item.posted_at.replace("Z", "+00:00"))
+                if pdt.tzinfo is None:
+                    pdt = pdt.replace(tzinfo=timezone.utc)
+                if pdt < cutoff_dt:
+                    continue
+            except Exception:
+                pass
         if q_lower:
-            haystack = f"{title} {company} {loc} {' '.join(req_skills)} {doc.get('description', '')}".lower()
+            haystack = (
+                f"{item.title} {item.company_name} {item.location} "
+                f"{' '.join(item.skills_required)} {' '.join(item.preferred_skills)} {item.description}"
+            ).lower()
             if q_lower not in haystack:
                 continue
 
-        matched: List[str] = []
-        missing: List[str] = []
-        match_pct: Optional[int] = None
-        if req_skills and (skills_lower or corpus_text):
-            for sk in req_skills:
-                skl = sk.lower()
-                if skl in skills_lower or skl in corpus_text:
-                    matched.append(sk)
-                else:
-                    missing.append(sk)
-            match_pct = round((len(matched) / len(req_skills)) * 100)
+        results.append(item)
 
-        posted_at = doc.get("posted_at")
-        results.append(
-            JobOut(
-                id=jid,
-                title=title,
-                company_name=company,
-                location=loc,
-                job_type=jtype,
-                work_mode=wmode,
-                salary=str(doc.get("salary") or ""),
-                description=str(doc.get("description") or ""),
-                skills_required=req_skills,
-                external_url=str(doc.get("external_url") or ""),
-                source=str(doc.get("source") or "mongodb"),
-                posted_at=posted_at.isoformat() if hasattr(posted_at, "isoformat") else str(posted_at or ""),
-                match_percentage=match_pct,
-                matched_skills=matched,
-                missing_skills=missing,
-                is_saved=is_saved,
-                is_applied=is_applied,
-                application_status=app_status,
-            )
-        )
+    s_mode = (sort_by or "match").lower()
+    if s_mode == "newest":
+        results.sort(key=lambda it: it.posted_at, reverse=True)
+    elif s_mode == "salary":
+        results.sort(key=lambda it: (-(it.max_salary_numeric or it.min_salary_numeric or -1), -(it.match_percentage or 0)))
+    elif s_mode == "relevance":
+        results.sort(key=lambda it: (-(it.match_percentage or 0), -len(it.matched_skills), it.posted_at))
+    else:  # "match" default
+        results.sort(key=lambda it: (-(it.match_percentage if it.match_percentage is not None else -1), it.title))
 
-    results.sort(key=lambda item: (-(item.match_percentage if item.match_percentage is not None else -1), item.title))
     return results
+
+
+@router.get("/", response_model=List[JobOut])
+async def list_jobs(
+    q: Optional[str] = Query(None),
+    job_type: Optional[str] = Query(None),
+    work_mode: Optional[str] = Query(None),
+    location: Optional[str] = Query(None),
+    experience_level: Optional[str] = Query(None),
+    min_match: Optional[int] = Query(None, ge=0, le=100),
+    skill: Optional[str] = Query(None),
+    salary_only: bool = Query(False),
+    published_within_days: Optional[int] = Query(None, ge=1, le=365),
+    fresher_only: bool = Query(False),
+    saved_only: bool = Query(False),
+    applied_only: bool = Query(False),
+    sort_by: str = Query("match"),
+    resume_id: Optional[str] = Query(None),
+    auto_sync: bool = Query(False),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    return await _query_matched_jobs(
+        current_user=current_user,
+        db=db,
+        q=q,
+        job_type=job_type,
+        work_mode=work_mode,
+        location=location,
+        experience_level=experience_level,
+        min_match=min_match,
+        skill=skill,
+        salary_only=salary_only,
+        published_within_days=published_within_days,
+        fresher_only=fresher_only,
+        saved_only=saved_only,
+        applied_only=applied_only,
+        sort_by=sort_by,
+        resume_id=resume_id,
+        auto_sync=auto_sync,
+    )
+
+
+# ── Item-Scoped Routes (`/{job_id}`) ─────────────────────────────────────────
+
+@router.get("/{job_id}", response_model=JobOut)
+async def get_job_detail(
+    job_id: str,
+    resume_id: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    doc = await db.jobs.find_one({"_id": _resolve_oid(job_id)})
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+
+    profile = await db.user_profiles.find_one({"user_id": user_id}) or {}
+    preferences = _profile_to_preferences(profile)
+    resume_doc = await load_active_user_resume_doc(db, user_id, resume_id=resume_id)
+    intel, resume_data, cand_skills, cand_corpus = extract_resume_intelligence(
+        resume_doc, profile=profile, preferences=preferences
+    )
+    saved_doc = await db.saved_jobs.find_one({"user_id": user_id, "job_id": job_id})
+    app_doc = await db.applications.find_one({"user_id": user_id, "job_id": job_id})
+    return _build_job_out(
+        doc,
+        intel=intel,
+        resume_data=resume_data,
+        cand_skills=cand_skills,
+        cand_corpus=cand_corpus,
+        preferences=preferences,
+        saved_ids={job_id} if saved_doc else set(),
+        app_map={job_id: app_doc} if app_doc else {},
+    )
+
+
+@router.post("/{job_id}/ai-analyze", response_model=AIJobDeepAnalysisResponse)
+async def analyze_job_with_ai(
+    job_id: str,
+    resume_id: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Run on-demand AI semantic comparison against the user's verified resume."""
+    user_id = str(current_user["_id"])
+    doc = await db.jobs.find_one({"_id": _resolve_oid(job_id)})
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+
+    profile = await db.user_profiles.find_one({"user_id": user_id}) or {}
+    preferences = _profile_to_preferences(profile)
+    resume_doc = await load_active_user_resume_doc(db, user_id, resume_id=resume_id)
+    intel, resume_data, _skills, _corpus = extract_resume_intelligence(
+        resume_doc, profile=profile, preferences=preferences
+    )
+    return await run_ai_deep_job_analysis(doc, intel, resume_data)
 
 
 @router.post("/{job_id}/save", status_code=status.HTTP_201_CREATED)
@@ -403,6 +613,7 @@ async def apply_to_job(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
 
     now = datetime.now(timezone.utc)
+    app_status = payload.status if payload else "Applied"
     await db.applications.update_one(
         {"user_id": user_id, "job_id": job_id},
         {
@@ -413,10 +624,30 @@ async def apply_to_job(
                 "company_name": job.get("company_name", ""),
                 "resume_id": payload.resume_id if payload else None,
                 "notes": payload.notes if payload else "",
-                "status": "Applied",
+                "status": app_status,
                 "applied_at": now,
+                "updated_at": now,
             }
         },
         upsert=True,
     )
-    return {"applied": True, "job_id": job_id, "status": "Applied"}
+    return {"applied": True, "job_id": job_id, "status": app_status}
+
+
+@router.patch("/{job_id}/application", status_code=status.HTTP_200_OK)
+async def update_application_status(
+    job_id: str,
+    payload: UpdateApplicationRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    user_id = str(current_user["_id"])
+    existing = await db.applications.find_one({"user_id": user_id, "job_id": job_id})
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
+    now = datetime.now(timezone.utc)
+    await db.applications.update_one(
+        {"_id": existing["_id"]},
+        {"$set": {"status": payload.status, "notes": payload.notes, "updated_at": now}},
+    )
+    return {"job_id": job_id, "status": payload.status, "notes": payload.notes}

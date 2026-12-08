@@ -177,14 +177,16 @@ async def test_jobs_matching_filters_save_and_apply(career_env):
     assert sync_resp.status_code == 200
     assert sync_resp.json()["upserted_count"] == 2
 
-    # List & verify real skill match sorting (100% match first)
+    # List & verify real 5-category match sorting (matching Python/FastAPI backend role ranks first)
     list_all = await client.get("/api/v1/jobs/", headers=headers)
     assert list_all.status_code == 200
     jobs = list_all.json()
     assert len(jobs) == 2
     assert jobs[0]["title"] == "Backend Python Developer"
-    assert jobs[0]["match_percentage"] == 100
-    assert jobs[1]["match_percentage"] == 0
+    assert jobs[0]["match_percentage"] > jobs[1]["match_percentage"]
+    assert jobs[0]["matched_skills"] == ["Python", "FastAPI"]
+    assert jobs[1]["matched_skills"] == []
+    assert sum(c["score"] for c in jobs[0]["score_breakdown"]) == jobs[0]["match_percentage"]
 
     # Filter Internship + Hybrid
     intern_only = await client.get("/api/v1/jobs/?job_type=Internship&work_mode=Hybrid", headers=headers)

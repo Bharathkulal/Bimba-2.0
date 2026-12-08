@@ -410,7 +410,7 @@ def generate_resume_pdf(resume_data: ResumeData) -> bytes:
         ]))
         story.append(hdr_table)
     else:
-        display_name = full_name.upper() if template_id in ("ats-friendly", "executive-professional") else full_name
+        display_name = full_name.upper() if template_id == "ats-friendly" else full_name
         story.append(Paragraph(html.escape(display_name), name_style))
         if pi.headline.strip():
             story.append(Paragraph(html.escape(pi.headline.strip()), headline_style))

@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
 
+    # ── Job & Internship Data Providers (Optional Live APIs) ──
+    RAPIDAPI_KEY: str = ""
+    JSEARCH_RAPIDAPI_HOST: str = "jsearch.p.rapidapi.com"
+    ADZUNA_APP_ID: str = ""
+    ADZUNA_APP_KEY: str = ""
+
     # ── CORS ─────────────────────────────────────────────
     CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 

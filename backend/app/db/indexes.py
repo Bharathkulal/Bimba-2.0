@@ -57,6 +57,12 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
         [("is_active", ASCENDING), ("posted_at", DESCENDING)],
         name="idx_jobs_active_posted"
     )
+    await _safe_create_index(db.jobs, [("external_id", ASCENDING)], name="idx_jobs_external_id")
+    await _safe_create_index(
+        db.jobs,
+        [("is_active", ASCENDING), ("job_type", ASCENDING), ("work_mode", ASCENDING)],
+        name="idx_jobs_work_mode_type",
+    )
     await _safe_create_index(db.jobs, [("company_id", ASCENDING)], name="idx_jobs_company_id")
 
     # ── companies ────────────────────────────────────────────────────

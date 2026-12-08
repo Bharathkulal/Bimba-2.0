@@ -105,11 +105,59 @@ export const jobsApi = {
     if (params.jobType && params.jobType !== 'all') qs.set('job_type', params.jobType);
     if (params.workMode && params.workMode !== 'all') qs.set('work_mode', params.workMode);
     if (params.location) qs.set('location', params.location);
+    if (params.experienceLevel && params.experienceLevel !== 'all') {
+      qs.set('experience_level', params.experienceLevel);
+    }
+    if (typeof params.minMatch === 'number' && params.minMatch > 0) {
+      qs.set('min_match', String(params.minMatch));
+    }
+    if (params.skill) qs.set('skill', params.skill);
+    if (params.salaryOnly) qs.set('salary_only', 'true');
+    if (params.publishedWithinDays) {
+      qs.set('published_within_days', String(params.publishedWithinDays));
+    }
+    if (params.fresherOnly) qs.set('fresher_only', 'true');
     if (params.savedOnly) qs.set('saved_only', 'true');
     if (params.appliedOnly) qs.set('applied_only', 'true');
+    if (params.sortBy) qs.set('sort_by', params.sortBy);
+    if (params.resumeId) qs.set('resume_id', params.resumeId);
     if (params.autoSync) qs.set('auto_sync', 'true');
     const queryStr = qs.toString();
     return careerRequest(`/api/v1/jobs/${queryStr ? `?${queryStr}` : ''}`);
+  },
+
+  getJobDetail(jobId, resumeId = null) {
+    const qs = resumeId ? `?resume_id=${encodeURIComponent(resumeId)}` : '';
+    return careerRequest(`/api/v1/jobs/${jobId}${qs}`);
+  },
+
+  analyzeJobWithAI(jobId, resumeId = null) {
+    const qs = resumeId ? `?resume_id=${encodeURIComponent(resumeId)}` : '';
+    return careerRequest(`/api/v1/jobs/${jobId}/ai-analyze${qs}`, { method: 'POST' });
+  },
+
+  getSourcesStatus() {
+    return careerRequest('/api/v1/jobs/sources');
+  },
+
+  getIntelligence(resumeId = null) {
+    const qs = resumeId ? `?resume_id=${encodeURIComponent(resumeId)}` : '';
+    return careerRequest(`/api/v1/jobs/intelligence${qs}`);
+  },
+
+  getPreferences() {
+    return careerRequest('/api/v1/jobs/preferences');
+  },
+
+  updatePreferences(payload) {
+    return careerRequest('/api/v1/jobs/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getPreferenceOptions() {
+    return careerRequest('/api/v1/jobs/preferences/options');
   },
 
   syncLiveJobs() {
@@ -127,6 +175,13 @@ export const jobsApi = {
   applyToJob(jobId, payload = {}) {
     return careerRequest(`/api/v1/jobs/${jobId}/apply`, {
       method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateApplicationStatus(jobId, payload) {
+    return careerRequest(`/api/v1/jobs/${jobId}/application`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },

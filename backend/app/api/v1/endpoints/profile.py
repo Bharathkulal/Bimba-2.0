@@ -47,6 +47,14 @@ class ProfilePayload(BaseModel):
     career_interests: List[str] = Field(default_factory=list)
     preferred_locations: List[str] = Field(default_factory=list)
     preferred_work_mode: str = "Any"
+    employment_types: Optional[List[str]] = None
+    work_modes: Optional[List[str]] = None
+    experience_level: Optional[str] = None
+    expected_salary_or_stipend: Optional[str] = None
+    preferred_industries: Optional[List[str]] = None
+    company_size: Optional[str] = None
+    willing_to_relocate: Optional[bool] = None
+    preferred_technologies: Optional[List[str]] = None
     career_goals: str = ""
     notification_preferences: NotificationPrefs = Field(default_factory=NotificationPrefs)
 
@@ -72,6 +80,14 @@ class ProfileResponse(BaseModel):
     career_interests: List[str] = Field(default_factory=list)
     preferred_locations: List[str] = Field(default_factory=list)
     preferred_work_mode: str = "Any"
+    employment_types: Optional[List[str]] = None
+    work_modes: Optional[List[str]] = None
+    experience_level: Optional[str] = None
+    expected_salary_or_stipend: Optional[str] = None
+    preferred_industries: Optional[List[str]] = None
+    company_size: Optional[str] = None
+    willing_to_relocate: Optional[bool] = None
+    preferred_technologies: Optional[List[str]] = None
     career_goals: str = ""
     notification_preferences: NotificationPrefs = Field(default_factory=NotificationPrefs)
     completion_percentage: int = 0
@@ -118,6 +134,14 @@ def _build_profile_response(user: dict, profile: dict) -> ProfileResponse:
         career_interests=[str(s) for s in (profile.get("career_interests") or [])],
         preferred_locations=[str(s) for s in (profile.get("preferred_locations") or [])],
         preferred_work_mode=profile.get("preferred_work_mode", "Any"),
+        employment_types=[str(s) for s in (profile.get("employment_types") or [])],
+        work_modes=[str(s) for s in (profile.get("work_modes") or [])],
+        experience_level=profile.get("experience_level", ""),
+        expected_salary_or_stipend=profile.get("expected_salary_or_stipend", ""),
+        preferred_industries=[str(s) for s in (profile.get("preferred_industries") or [])],
+        company_size=profile.get("company_size", ""),
+        willing_to_relocate=profile.get("willing_to_relocate"),
+        preferred_technologies=[str(s) for s in (profile.get("preferred_technologies") or [])],
         career_goals=profile.get("career_goals", ""),
         notification_preferences=NotificationPrefs.model_validate(notif_raw),
         completion_percentage=compute_profile_completion(user, profile),
@@ -172,6 +196,22 @@ async def update_my_profile(
         "notification_preferences": payload.notification_preferences.model_dump(),
         "updated_at": now,
     }
+    if payload.employment_types is not None:
+        profile_update["employment_types"] = [s.strip() for s in payload.employment_types if s.strip()]
+    if payload.work_modes is not None:
+        profile_update["work_modes"] = [s.strip() for s in payload.work_modes if s.strip()]
+    if payload.experience_level is not None:
+        profile_update["experience_level"] = payload.experience_level.strip()
+    if payload.expected_salary_or_stipend is not None:
+        profile_update["expected_salary_or_stipend"] = payload.expected_salary_or_stipend.strip()
+    if payload.preferred_industries is not None:
+        profile_update["preferred_industries"] = [s.strip() for s in payload.preferred_industries if s.strip()]
+    if payload.company_size is not None:
+        profile_update["company_size"] = payload.company_size.strip()
+    if payload.willing_to_relocate is not None:
+        profile_update["willing_to_relocate"] = payload.willing_to_relocate
+    if payload.preferred_technologies is not None:
+        profile_update["preferred_technologies"] = [s.strip() for s in payload.preferred_technologies if s.strip()]
 
     await db.user_profiles.update_one(
         {"user_id": user_id},
