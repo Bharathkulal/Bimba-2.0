@@ -49,6 +49,7 @@ from app.services.job_sources import (
     deduplicate_job_listings,
     fetch_live_jobs_from_providers,
     get_provider_configurations,
+    sanitize_external_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -171,8 +172,8 @@ def _build_job_out(
         experience_level=str(norm.get("experience_level") or "Not disclosed"),
         fresher_friendly=bool(norm.get("fresher_friendly", False)),
         education_requirements=str(norm.get("education_requirements") or "Not disclosed"),
-        external_url=str(norm.get("external_url") or ""),
-        original_listing_url=str(norm.get("original_listing_url") or norm.get("external_url") or ""),
+        external_url=sanitize_external_url(norm.get("external_url")),
+        original_listing_url=sanitize_external_url(norm.get("original_listing_url") or norm.get("external_url")),
         source=str(norm.get("source") or "mongodb"),
         sources=[str(s) for s in (norm.get("sources") or [norm.get("source") or "mongodb"])],
         posted_at=posted_at.isoformat() if hasattr(posted_at, "isoformat") else str(posted_at or ""),

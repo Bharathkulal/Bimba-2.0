@@ -7,9 +7,13 @@ Authentication endpoints:
   GET  /api/v1/auth/me        — get the current authenticated user
 """
 import logging
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from bson import ObjectId
+from bson.errors import InvalidId
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -21,6 +25,24 @@ from app.schemas.auth import RegisterRequest, LoginRequest, TokenResponse, UserR
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 bearer_scheme = HTTPBearer()
+
+_AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _enforce_auth_rate_limit(request: Request) -> None:
+    """Sliding-window 60s rate limit per client IP on login/register to resist brute force."""
+    limit = max(5, int(getattr(settings, "AUTH_RATE_LIMIT_PER_MIN", 60) or 60))
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    bucket = _AUTH_RATE_BUCKETS[client_ip]
+    while bucket and (now - bucket[0]) > 60.0:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many authentication attempts. Please wait a minute and try again.",
+        )
+    bucket.append(now)
 
 
 # ── Dependency: get current authenticated user ─────────────────────────────────
@@ -42,8 +64,16 @@ async def get_current_user(
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token payload invalid.")
 
-    from bson import ObjectId
-    user = await db.users.find_one({"_id": ObjectId(user_id)})
+    try:
+        oid = ObjectId(user_id)
+    except (InvalidId, Exception):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token subject.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = await db.users.find_one({"_id": oid})
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found.")
     if not user.get("is_active", True):
@@ -54,8 +84,13 @@ async def get_current_user(
 # ── POST /register ─────────────────────────────────────────────────────────────
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-async def register(payload: RegisterRequest, db: AsyncIOMotorDatabase = Depends(get_database)):
+async def register(
+    payload: RegisterRequest,
+    request: Request,
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
     """Register a new user. Returns a JWT on success."""
+    _enforce_auth_rate_limit(request)
 
     # Check if email already exists
     existing = await db.users.find_one({"email": payload.email.lower()})
@@ -104,8 +139,13 @@ async def register(payload: RegisterRequest, db: AsyncIOMotorDatabase = Depends(
 # ── POST /login ────────────────────────────────────────────────────────────────
 
 @router.post("/login", response_model=TokenResponse)
-async def login(payload: LoginRequest, db: AsyncIOMotorDatabase = Depends(get_database)):
+async def login(
+    payload: LoginRequest,
+    request: Request,
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
     """Login with email and password. Returns a JWT on success."""
+    _enforce_auth_rate_limit(request)
 
     user = await db.users.find_one({"email": payload.email.lower()})
     if not user or not verify_password(payload.password, user["hashed_password"]):
@@ -134,11 +174,12 @@ async def login(payload: LoginRequest, db: AsyncIOMotorDatabase = Depends(get_da
 @router.get("/me", response_model=UserResponse)
 async def get_me(current_user: dict = Depends(get_current_user)):
     """Return the currently authenticated user's profile."""
+    created_at = current_user.get("created_at")
     return UserResponse(
         id=str(current_user["_id"]),
         full_name=current_user["full_name"],
         email=current_user["email"],
         role=current_user.get("role", "student"),
         is_active=current_user.get("is_active", True),
-        created_at=current_user["created_at"].isoformat(),
+        created_at=created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at or ""),
     )

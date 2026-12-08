@@ -18,6 +18,7 @@ import {
   Database,
 } from 'lucide-react';
 import { jobsApi } from '../services/careerApi';
+import { safeExternalUrl } from '../utils/safeUrl';
 import CareerPreferencesModal from '../components/jobs/CareerPreferencesModal';
 import JobDetailsModal from '../components/jobs/JobDetailsModal';
 
@@ -708,9 +709,9 @@ export default function JobsPage() {
                       Mark Applied
                     </button>
                   )}
-                  {job.external_url && (
+                  {safeExternalUrl(job.external_url) && (
                     <a
-                      href={job.external_url}
+                      href={safeExternalUrl(job.external_url)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-[#D6B46A] hover:bg-[#E4C680] text-black font-bold text-xs inline-flex items-center justify-center gap-1.5"

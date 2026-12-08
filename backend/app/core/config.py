@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     ADZUNA_APP_ID: str = ""
     ADZUNA_APP_KEY: str = ""
 
+    # ── Security / Rate Limiting ─────────────────────────
+    AUTH_RATE_LIMIT_PER_MIN: int = 60
+
     # ── CORS ─────────────────────────────────────────────
     CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 

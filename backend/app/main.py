@@ -6,9 +6,11 @@ Handles lifespan events (connecting to MongoDB and creating database indexes),
 enables CORS middleware for frontend communication, and mounts API v1 routes.
 """
 import logging
+import time
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
@@ -75,6 +77,30 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def security_and_timing_middleware(request: Request, call_next):
+    """Attach HTTP security headers and request processing latency header."""
+    start = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+    response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    return response
+
+
+@app.exception_handler(Exception)
+async def global_unhandled_exception_handler(request: Request, exc: Exception):
+    """Prevent accidental stack trace or secret leakage on unexpected server errors."""
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An internal server error occurred. Please retry."},
+    )
+
+
 # ── Health Check Endpoints ──
 @app.get("/", tags=["System"])
 async def root():
@@ -86,20 +112,33 @@ async def root():
     }
 
 
+def _has_real_key(val: str) -> bool:
+    cleaned = (val or "").strip().lower()
+    return bool(cleaned) and not cleaned.startswith("your-") and cleaned not in {"changeme", "none", "null"}
+
+
 @app.get("/health", tags=["System"])
 @app.get("/api/v1/health", tags=["System"])
 async def health_check(db: AsyncIOMotorDatabase = Depends(get_database)):
-    """Health check endpoint that verifies database ping connectivity."""
+    """Health check endpoint verifying database ping connectivity and service readiness (booleans only)."""
     try:
         await db.command("ping")
         db_status = "connected"
-    except Exception as exc:
-        db_status = f"unreachable: {str(exc)}"
+    except Exception:
+        db_status = "unreachable"
 
     return {
         "status": "healthy" if db_status == "connected" else "degraded",
         "database": db_status,
         "database_name": settings.DATABASE_NAME,
+        "services": {
+            "ai_gemini": _has_real_key(settings.GEMINI_API_KEY),
+            "ai_groq": _has_real_key(settings.GROQ_API_KEY),
+            "ai_openrouter": _has_real_key(settings.OPENROUTER_API_KEY),
+            "cloudinary": _has_real_key(settings.CLOUDINARY_CLOUD_NAME) and _has_real_key(settings.CLOUDINARY_API_KEY),
+            "jobs_jsearch": _has_real_key(settings.RAPIDAPI_KEY),
+            "jobs_adzuna": _has_real_key(settings.ADZUNA_APP_ID) and _has_real_key(settings.ADZUNA_APP_KEY),
+        },
     }
 
 

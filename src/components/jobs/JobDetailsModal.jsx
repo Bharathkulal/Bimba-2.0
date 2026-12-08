@@ -18,6 +18,7 @@ import {
   Info,
 } from 'lucide-react';
 import { jobsApi } from '../../services/careerApi';
+import { safeExternalUrl } from '../../utils/safeUrl';
 
 function formatDate(iso) {
   if (!iso) return 'Not disclosed';
@@ -51,7 +52,19 @@ export default function JobDetailsModal({
     setAppStatus(job?.application_status || 'Applied');
   }, [job?.id]);
 
+  useEffect(() => {
+    if (!job) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [job, onClose]);
+
   if (!job) return null;
+
+  const safeOriginalUrl = safeExternalUrl(job.original_listing_url);
+  const safeExternalApplyUrl = safeExternalUrl(job.external_url);
 
   const handleRunAI = async () => {
     setAiLoading(true);
@@ -71,7 +84,12 @@ export default function JobDetailsModal({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/85 backdrop-blur-xs">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={job.title}
+        className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/85 backdrop-blur-xs"
+      >
         <motion.div
           initial={{ opacity: 0, y: 24, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -494,9 +512,9 @@ export default function JobDetailsModal({
 
             {/* Footer Action Links */}
             <div className="pt-3 border-t border-[#262626] flex flex-wrap justify-between items-center gap-2.5">
-              {job.original_listing_url && (
+              {safeOriginalUrl && (
                 <a
-                  href={job.original_listing_url}
+                  href={safeOriginalUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-4 py-2.5 rounded-xl bg-[#1A1A1A] hover:bg-[#222] border border-[#2C2C2C] text-xs font-semibold text-white inline-flex items-center gap-1.5"
@@ -506,9 +524,9 @@ export default function JobDetailsModal({
                 </a>
               )}
 
-              {job.external_url && (
+              {safeExternalApplyUrl && (
                 <a
-                  href={job.external_url}
+                  href={safeExternalApplyUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-[#D6B46A] hover:bg-[#E4C680] text-black font-bold text-xs inline-flex items-center justify-center gap-1.5"

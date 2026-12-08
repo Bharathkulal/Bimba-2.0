@@ -1,16 +1,30 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import LoadingScreen from './components/LoadingScreen';
-import LandingPage from './LandingPage';
-import LoginPage from './components/LoginPage';
 import StudentLayout from './components/StudentLayout';
-import HomePage from './pages/HomePage';
-import ResumePage from './pages/ResumePage';
-import JobsPage from './pages/JobsPage';
-import CompaniesPage from './pages/CompaniesPage';
-import AIAssistantPage from './pages/AIAssistantPage';
-import ProfilePage from './pages/ProfilePage';
 import { getSession, clearSession } from './config/authConfig';
+
+const LandingPage = lazy(() => import('./LandingPage'));
+const LoginPage = lazy(() => import('./components/LoginPage'));
+const HomePage = lazy(() => import('./pages/HomePage'));
+const ResumePage = lazy(() => import('./pages/ResumePage'));
+const JobsPage = lazy(() => import('./pages/JobsPage'));
+const CompaniesPage = lazy(() => import('./pages/CompaniesPage'));
+const AIAssistantPage = lazy(() => import('./pages/AIAssistantPage'));
+const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+
+function RouteSuspenseFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="min-h-[45vh] flex flex-col items-center justify-center gap-3 text-xs font-mono text-[#A0A0A0]"
+    >
+      <div className="w-7 h-7 rounded-full border-2 border-[#D6B46A] border-t-transparent animate-spin" />
+      <span>Loading workspace...</span>
+    </div>
+  );
+}
 
 const STUDENT_ROUTES = ['/home', '/resume', '/jobs', '/ai-assistant', '/companies', '/profile'];
 
@@ -108,7 +122,8 @@ export default function App() {
       </AnimatePresence>
 
       {/* Main View Router */}
-      <AnimatePresence mode="wait">
+      <Suspense fallback={<RouteSuspenseFallback />}>
+        <AnimatePresence mode="wait">
         {currentRoute === '/login' ? (
           <motion.div
             key="login-page"
@@ -194,7 +209,8 @@ export default function App() {
             />
           </motion.div>
         )}
-      </AnimatePresence>
+        </AnimatePresence>
+      </Suspense>
     </div>
   );
 }

@@ -337,6 +337,20 @@ def _parse_iso_datetime(val: Any, fallback: datetime) -> datetime:
     return fallback
 
 
+def sanitize_external_url(url: Optional[str]) -> str:
+    """Allow only valid http/https URLs; strips javascript:/data:/vbscript: schemes."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+            return raw
+    except Exception:
+        pass
+    return ""
+
+
 def build_normalized_job(
     *,
     external_id: str,
@@ -378,7 +392,7 @@ def build_normalized_job(
         "external_id": external_id,
         "title": clean_title,
         "company_name": clean_company,
-        "company_logo": company_logo or None,
+        "company_logo": sanitize_external_url(company_logo) or None,
         "location": clean_loc,
         "job_type": jtype,
         "work_mode": wmode,
@@ -394,8 +408,8 @@ def build_normalized_job(
         "experience_level": exp_level,
         "fresher_friendly": fresher_friendly,
         "education_requirements": edu_req,
-        "external_url": external_url.strip(),
-        "original_listing_url": external_url.strip(),
+        "external_url": sanitize_external_url(external_url),
+        "original_listing_url": sanitize_external_url(external_url),
         "source": source,
         "sources": [source],
         "is_active": True,

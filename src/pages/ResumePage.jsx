@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   FileText,
@@ -21,12 +21,13 @@ import {
   Eye,
 } from 'lucide-react';
 import { createEmptyResumeData, resumeApi } from '../services/resumeApi';
-import ResumeUploadFlow from '../components/resume/ResumeUploadFlow';
-import Phase2VerificationFlow from '../components/resume/Phase2VerificationFlow';
-import ResumeEditorWorkspace from '../components/resume/ResumeEditorWorkspace';
-import ATSDiagnosticsPanel from '../components/resume/ATSDiagnosticsPanel';
-import DocumentGeneratorStudio from '../components/resume/DocumentGeneratorStudio';
 import ResumePreview from '../components/resume/ResumePreview';
+
+const ResumeUploadFlow = lazy(() => import('../components/resume/ResumeUploadFlow'));
+const Phase2VerificationFlow = lazy(() => import('../components/resume/Phase2VerificationFlow'));
+const ResumeEditorWorkspace = lazy(() => import('../components/resume/ResumeEditorWorkspace'));
+const ATSDiagnosticsPanel = lazy(() => import('../components/resume/ATSDiagnosticsPanel'));
+const DocumentGeneratorStudio = lazy(() => import('../components/resume/DocumentGeneratorStudio'));
 
 const TEMPLATES = [
   {
@@ -232,76 +233,97 @@ export default function ResumePage({ user }) {
     }
   };
 
+  const subViewFallback = (
+    <div
+      role="status"
+      aria-live="polite"
+      className="min-h-[45vh] flex flex-col items-center justify-center gap-3 text-xs font-mono text-[#A1A1A1]"
+    >
+      <Loader2 className="w-6 h-6 animate-spin text-[#E5C34B]" />
+      <span>Loading workspace...</span>
+    </div>
+  );
+
   // Sub-views: Upload (Phase 1), Parse & Verify (Phase 2), Editor, ATS Diagnostics
   if (viewMode === 'upload') {
     return (
-      <ResumeUploadFlow
-        onCancel={() => setViewMode('list')}
-        onUploadConfirmed={(saved) => {
-          setResumes((prev) => [saved, ...prev]);
-          setActiveResume(saved);
-          setViewMode('parse');
-        }}
-      />
+      <Suspense fallback={subViewFallback}>
+        <ResumeUploadFlow
+          onCancel={() => setViewMode('list')}
+          onUploadConfirmed={(saved) => {
+            setResumes((prev) => [saved, ...prev]);
+            setActiveResume(saved);
+            setViewMode('parse');
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (viewMode === 'parse' && activeResume) {
     return (
-      <Phase2VerificationFlow
-        resumeRecord={activeResume}
-        onBack={() => setViewMode('list')}
-        onApproved={(approvedDoc) => {
-          setActiveResume(approvedDoc);
-          setResumes((prev) => prev.map((r) => (r.id === approvedDoc.id ? approvedDoc : r)));
-          setViewMode('editor');
-        }}
-      />
+      <Suspense fallback={subViewFallback}>
+        <Phase2VerificationFlow
+          resumeRecord={activeResume}
+          onBack={() => setViewMode('list')}
+          onApproved={(approvedDoc) => {
+            setActiveResume(approvedDoc);
+            setResumes((prev) => prev.map((r) => (r.id === approvedDoc.id ? approvedDoc : r)));
+            setViewMode('editor');
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (viewMode === 'editor' && activeResume) {
     return (
-      <ResumeEditorWorkspace
-        resumeRecord={activeResume}
-        onResumeUpdated={(updated) => {
-          setActiveResume(updated);
-          setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-        }}
-        onBack={() => setViewMode('list')}
-        onOpenAts={() => setViewMode('ats')}
-        onOpenExportStudio={() => setViewMode('export')}
-      />
+      <Suspense fallback={subViewFallback}>
+        <ResumeEditorWorkspace
+          resumeRecord={activeResume}
+          onResumeUpdated={(updated) => {
+            setActiveResume(updated);
+            setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+          }}
+          onBack={() => setViewMode('list')}
+          onOpenAts={() => setViewMode('ats')}
+          onOpenExportStudio={() => setViewMode('export')}
+        />
+      </Suspense>
     );
   }
 
   if (viewMode === 'export' && activeResume) {
     return (
-      <DocumentGeneratorStudio
-        resumeRecord={activeResume}
-        onResumeUpdated={(updated) => {
-          setActiveResume(updated);
-          setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-        }}
-        onBack={() => setViewMode('list')}
-        onBackToEditor={() => setViewMode('editor')}
-      />
+      <Suspense fallback={subViewFallback}>
+        <DocumentGeneratorStudio
+          resumeRecord={activeResume}
+          onResumeUpdated={(updated) => {
+            setActiveResume(updated);
+            setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+          }}
+          onBack={() => setViewMode('list')}
+          onBackToEditor={() => setViewMode('editor')}
+        />
+      </Suspense>
     );
   }
 
   if (viewMode === 'ats' && activeResume) {
     return (
-      <ATSDiagnosticsPanel
-        resumeRecord={activeResume}
-        onBackToEditor={() => setViewMode('editor')}
-        onBackToList={() => setViewMode('list')}
-        onScoreUpdated={(id, newScore) => {
-          setActiveResume((prev) => (prev ? { ...prev, latest_ats_score: newScore } : prev));
-          setResumes((prev) =>
-            prev.map((r) => (r.id === id ? { ...r, latest_ats_score: newScore } : r))
-          );
-        }}
-      />
+      <Suspense fallback={subViewFallback}>
+        <ATSDiagnosticsPanel
+          resumeRecord={activeResume}
+          onBackToEditor={() => setViewMode('editor')}
+          onBackToList={() => setViewMode('list')}
+          onScoreUpdated={(id, newScore) => {
+            setActiveResume((prev) => (prev ? { ...prev, latest_ats_score: newScore } : prev));
+            setResumes((prev) =>
+              prev.map((r) => (r.id === id ? { ...r, latest_ats_score: newScore } : r))
+            );
+          }}
+        />
+      </Suspense>
     );
   }
 
