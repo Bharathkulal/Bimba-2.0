@@ -3,9 +3,9 @@ app/services/ai_service.py
 --------------------------
 Multi-provider AI Gateway for BIMBA AI 2.0.
 Strict provider fallback chain:
-    1. Google Gemini (gemini-2.0-flash)
-    2. Groq LPU (llama-3.3-70b-versatile)
-    3. OpenRouter Gateway (google/gemini-2.0-flash-001 / meta-llama/llama-3.3-70b-instruct)
+    1. Google Gemini (gemini-2.5-flash)
+    2. Groq LPU (openai/gpt-oss-120b)
+    3. OpenRouter Gateway (openrouter/free)
 
 Handles missing/placeholder keys, timeouts, rate limits, and malformed JSON gracefully.
 """
@@ -112,7 +112,7 @@ class AIGateway:
             raise RuntimeError("GEMINI_API_KEY is missing or placeholder.")
 
         t0 = time.perf_counter()
-        model = "gemini-2.0-flash"
+        model = "gemini-2.5-flash"
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             f"?key={api_key.strip()}"
@@ -157,7 +157,7 @@ class AIGateway:
             raise RuntimeError("GROQ_API_KEY is missing or placeholder.")
 
         t0 = time.perf_counter()
-        model = "llama-3.3-70b-versatile"
+        model = "openai/gpt-oss-120b"
         url = "https://api.groq.com/openai/v1/chat/completions"
 
         payload: Dict[str, Any] = {
@@ -203,7 +203,7 @@ class AIGateway:
             raise RuntimeError("OPENROUTER_API_KEY is missing or placeholder.")
 
         t0 = time.perf_counter()
-        model = "meta-llama/llama-3.3-70b-instruct:free"
+        model = "openrouter/free"
         url = "https://openrouter.ai/api/v1/chat/completions"
 
         payload: Dict[str, Any] = {

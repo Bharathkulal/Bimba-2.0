@@ -64,6 +64,10 @@ def _is_configured_credential(val: Optional[str]) -> bool:
 
 def get_provider_configurations() -> List[JobProviderStatus]:
     """Return transparent availability status for every integrated job provider."""
+    rapidapi_host = (getattr(settings, "JSEARCH_RAPIDAPI_HOST", "") or "jsearch.p.rapidapi.com").strip().lower()
+    is_linkedin_rapidapi = "linkedin" in rapidapi_host
+    rapid_provider_name = "LinkedIn (RapidAPI)" if is_linkedin_rapidapi else "JSearch"
+    rapid_label = "LinkedIn Job Search (RapidAPI)" if is_linkedin_rapidapi else "JSearch (RapidAPI Multi-Board)"
     jsearch_ok = _is_configured_credential(settings.RAPIDAPI_KEY)
     adzuna_ok = _is_configured_credential(settings.ADZUNA_APP_ID) and _is_configured_credential(
         settings.ADZUNA_APP_KEY
@@ -94,15 +98,15 @@ def get_provider_configurations() -> List[JobProviderStatus]:
             message="Public API ready for tech & internship feeds.",
         ),
         JobProviderStatus(
-            provider="JSearch",
-            label="JSearch (RapidAPI Multi-Board)",
+            provider=rapid_provider_name,
+            label=rapid_label,
             requires_credentials=True,
             configured=jsearch_ok,
             status="available" if jsearch_ok else "unconfigured",
             message=(
-                "RapidAPI JSearch credentials configured."
+                f"RapidAPI ({rapidapi_host}) credentials configured."
                 if jsearch_ok
-                else "Set RAPIDAPI_KEY in backend/.env to enable JSearch (India, Karnataka & global aggregator)."
+                else "Set RAPIDAPI_KEY in backend/.env to enable RapidAPI LinkedIn / JSearch feeds."
             ),
             required_env_vars=["RAPIDAPI_KEY"],
         ),
@@ -692,66 +696,137 @@ async def fetch_live_jobs_from_providers(
             status_by_name["The Muse"].status = "error"
             status_by_name["The Muse"].message = msg
 
-        # 4. JSearch (RapidAPI) — ONLY if RAPIDAPI_KEY is legitimately configured
-        if status_by_name["JSearch"].configured:
+        # 4. RapidAPI (LinkedIn Job Search API or JSearch) — ONLY if RAPIDAPI_KEY is configured
+        rapid_key_name = "LinkedIn (RapidAPI)" if "LinkedIn (RapidAPI)" in status_by_name else "JSearch"
+        if status_by_name[rapid_key_name].configured:
             try:
-                role_hint = (career_interests or ["Software Engineer", "Python Developer"])[0]
-                loc_hint = (preferred_locations or ["India"])[0]
-                query = f"{role_hint} in {loc_hint}"
+                host = (settings.JSEARCH_RAPIDAPI_HOST or "jsearch.p.rapidapi.com").strip()
                 headers = {
                     "X-RapidAPI-Key": settings.RAPIDAPI_KEY.strip(),
-                    "X-RapidAPI-Host": (settings.JSEARCH_RAPIDAPI_HOST or "jsearch.p.rapidapi.com").strip(),
+                    "X-RapidAPI-Host": host,
                 }
-                r = await client.get(
-                    f"https://{headers['X-RapidAPI-Host']}/search",
-                    params={"query": query, "page": "1", "num_pages": "1"},
-                    headers=headers,
-                )
-                if r.status_code == 200:
-                    items = r.json().get("data") or []
-                    cnt = 0
-                    for item in items[:25]:
-                        title = str(item.get("job_title") or "").strip()
-                        company = str(item.get("employer_name") or "").strip()
-                        url = str(item.get("job_apply_link") or item.get("job_google_link") or "").strip()
-                        if not title or not company or not url:
-                            continue
-                        loc_parts = [item.get("job_city"), item.get("job_state"), item.get("job_country")]
-                        loc_str = ", ".join(str(p) for p in loc_parts if p) or "Not disclosed"
-                        collected.append(
-                            build_normalized_job(
-                                external_id=f"jsearch:{item.get('job_id')}",
-                                title=title,
-                                company_name=company,
-                                company_logo=item.get("employer_logo"),
-                                location=loc_str,
-                                description=str(item.get("job_description") or ""),
-                                external_url=url,
-                                source="JSearch",
-                                raw_job_type=str(item.get("job_employment_type") or ""),
-                                is_remote=bool(item.get("job_is_remote")),
-                                explicit_tags=item.get("job_required_skills") or [],
-                                min_salary=item.get("job_min_salary"),
-                                max_salary=item.get("job_max_salary"),
-                                currency=item.get("job_salary_currency"),
-                                posted_at=item.get("job_posted_at_datetime_utc"),
-                                expiry_date=item.get("job_offer_expiration_datetime_utc"),
+                if "linkedin-job-search-api" in host.lower():
+                    li_params: Dict[str, Any] = {
+                        "time_frame": "7d",
+                        "limit": "25",
+                        "description_format": "text",
+                    }
+                    if career_interests:
+                        li_params["title"] = career_interests[0]
+                    if preferred_locations:
+                        loc0 = preferred_locations[0]
+                        if loc0.lower() != "remote":
+                            li_params["location"] = loc0
+                    r = await client.get(
+                        f"https://{host}/active-jb",
+                        params=li_params,
+                        headers=headers,
+                    )
+                    if r.status_code == 200:
+                        items = r.json() if isinstance(r.json(), list) else (r.json().get("data") or [])
+                        cnt = 0
+                        for item in items[:25]:
+                            title = str(item.get("title") or "").strip()
+                            company = str(item.get("organization") or "").strip()
+                            url = str(item.get("url") or "").strip()
+                            if not title or not company or not url:
+                                continue
+                            locs = item.get("locations_derived") or item.get("locations") or []
+                            loc_str = str(locs[0]) if isinstance(locs, list) and locs else (str(locs) if locs else "Not disclosed")
+                            desc_parts = [
+                                item.get("description_text") or "",
+                                item.get("ai_requirements_summary") or "",
+                                "\n".join(item.get("ai_core_responsibilities") or []) if isinstance(item.get("ai_core_responsibilities"), list) else "",
+                            ]
+                            desc_combined = "\n\n".join(str(p).strip() for p in desc_parts if str(p).strip())
+                            work_arr = str(item.get("ai_work_arrangement") or item.get("location_type") or "")
+                            emp_raw = item.get("employment_type") or item.get("ai_employment_type") or ""
+                            if isinstance(emp_raw, list):
+                                emp_raw = " ".join(str(x) for x in emp_raw)
+                            collected.append(
+                                build_normalized_job(
+                                    external_id=f"linkedin-rapidapi:{item.get('id')}",
+                                    title=title,
+                                    company_name=company,
+                                    company_logo=item.get("organization_logo"),
+                                    location=loc_str,
+                                    description=desc_combined,
+                                    external_url=url,
+                                    source="LinkedIn (RapidAPI)",
+                                    raw_job_type=str(emp_raw),
+                                    raw_work_mode=work_arr,
+                                    is_remote="remote" in work_arr.lower() or "telecommute" in str(item.get("location_type") or "").lower(),
+                                    explicit_tags=item.get("ai_key_skills") or [],
+                                    min_salary=item.get("ai_salary_min_value"),
+                                    max_salary=item.get("ai_salary_max_value"),
+                                    currency=item.get("ai_salary_currency"),
+                                    posted_at=item.get("date_posted"),
+                                    expiry_date=item.get("date_valid_through"),
+                                )
                             )
-                        )
-                        cnt += 1
-                    succeeded.append("JSearch")
-                    status_by_name["JSearch"].fetched_count = cnt
-                    status_by_name["JSearch"].message = f"Fetched {cnt} listings via RapidAPI."
+                            cnt += 1
+                        succeeded.append(rapid_key_name)
+                        status_by_name[rapid_key_name].fetched_count = cnt
+                        status_by_name[rapid_key_name].message = f"Fetched {cnt} live LinkedIn listings via RapidAPI."
+                    else:
+                        msg = f"{rapid_key_name} HTTP {r.status_code}"
+                        failed.append(msg)
+                        status_by_name[rapid_key_name].status = "error"
+                        status_by_name[rapid_key_name].message = msg
                 else:
-                    msg = f"JSearch HTTP {r.status_code}"
-                    failed.append(msg)
-                    status_by_name["JSearch"].status = "error"
-                    status_by_name["JSearch"].message = msg
+                    role_hint = (career_interests or ["Software Engineer", "Python Developer"])[0]
+                    loc_hint = (preferred_locations or ["India"])[0]
+                    query = f"{role_hint} in {loc_hint}"
+                    r = await client.get(
+                        f"https://{host}/search",
+                        params={"query": query, "page": "1", "num_pages": "1"},
+                        headers=headers,
+                    )
+                    if r.status_code == 200:
+                        items = r.json().get("data") or []
+                        cnt = 0
+                        for item in items[:25]:
+                            title = str(item.get("job_title") or "").strip()
+                            company = str(item.get("employer_name") or "").strip()
+                            url = str(item.get("job_apply_link") or item.get("job_google_link") or "").strip()
+                            if not title or not company or not url:
+                                continue
+                            loc_parts = [item.get("job_city"), item.get("job_state"), item.get("job_country")]
+                            loc_str = ", ".join(str(p) for p in loc_parts if p) or "Not disclosed"
+                            collected.append(
+                                build_normalized_job(
+                                    external_id=f"jsearch:{item.get('job_id')}",
+                                    title=title,
+                                    company_name=company,
+                                    company_logo=item.get("employer_logo"),
+                                    location=loc_str,
+                                    description=str(item.get("job_description") or ""),
+                                    external_url=url,
+                                    source="JSearch",
+                                    raw_job_type=str(item.get("job_employment_type") or ""),
+                                    is_remote=bool(item.get("job_is_remote")),
+                                    explicit_tags=item.get("job_required_skills") or [],
+                                    min_salary=item.get("job_min_salary"),
+                                    max_salary=item.get("job_max_salary"),
+                                    currency=item.get("job_salary_currency"),
+                                    posted_at=item.get("job_posted_at_datetime_utc"),
+                                    expiry_date=item.get("job_offer_expiration_datetime_utc"),
+                                )
+                            )
+                            cnt += 1
+                        succeeded.append(rapid_key_name)
+                        status_by_name[rapid_key_name].fetched_count = cnt
+                        status_by_name[rapid_key_name].message = f"Fetched {cnt} listings via RapidAPI."
+                    else:
+                        msg = f"{rapid_key_name} HTTP {r.status_code}"
+                        failed.append(msg)
+                        status_by_name[rapid_key_name].status = "error"
+                        status_by_name[rapid_key_name].message = msg
             except Exception as exc:
-                msg = f"JSearch ({exc})"
+                msg = f"{rapid_key_name} ({exc})"
                 failed.append(msg)
-                status_by_name["JSearch"].status = "error"
-                status_by_name["JSearch"].message = msg
+                status_by_name[rapid_key_name].status = "error"
+                status_by_name[rapid_key_name].message = msg
 
         # 5. Adzuna API — ONLY if ADZUNA_APP_ID & ADZUNA_APP_KEY are configured
         if status_by_name["Adzuna"].configured:
