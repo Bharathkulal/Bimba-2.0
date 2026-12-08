@@ -144,6 +144,73 @@ export const resumeApi = {
     });
   },
 
+  extractResumeDocument(file, title = '', onProgress = null) {
+    const token = getAuthToken();
+    if (!token) {
+      return Promise.reject(
+        new ApiError('Authentication required. Please sign in to upload your resume.', 401)
+      );
+    }
+
+    const formData = new FormData();
+    formData.append('file', file);
+    if (title) formData.append('title', title);
+
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE_URL}/api/v1/resumes/extract`, true);
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && typeof onProgress === 'function') {
+          const pct = Math.min(95, Math.round((evt.loaded / evt.total) * 100));
+          onProgress(pct);
+        }
+      };
+
+      xhr.onload = () => {
+        if (typeof onProgress === 'function') onProgress(100);
+        if (xhr.status === 401) {
+          clearSession();
+          reject(new ApiError('Your session has expired. Please sign in again.', 401));
+          return;
+        }
+        let data = null;
+        try {
+          data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        } catch {
+          data = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data);
+        } else {
+          const msg =
+            typeof data?.detail === 'string'
+              ? data.detail
+              : xhr.status >= 500
+              ? 'Server error during document extraction. Verify FastAPI is running on port 8000.'
+              : `Extraction failed (${xhr.status})`;
+          reject(new ApiError(msg, xhr.status, data?.detail));
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(
+          new ApiError('Unable to reach backend API server. Verify FastAPI is running on port 8000.', 0)
+        );
+      };
+
+      xhr.send(formData);
+    });
+  },
+
+  confirmExtractedResume(payload) {
+    return request('/api/v1/resumes/extract/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   confirmUploadedResume(payload) {
     return request('/api/v1/resumes/upload/confirm', {
       method: 'POST',

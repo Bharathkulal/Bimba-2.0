@@ -42,8 +42,11 @@ from app.schemas.resume import (
     ATSAnalysisResponse,
     ATSAnalyzeRequest,
     ATSSuggestion,
+    ExtractedPage,
     FormattingIssue,
     OriginalResumeMetadata,
+    Phase1ConfirmRequest,
+    Phase1ExtractResponse,
     PipelineStepStatus,
     PipelineSummaryResponse,
     ResumeCreate,
@@ -66,8 +69,11 @@ from app.services.resume_parser import (
     ResumeExtractionError,
     ResumeValidationError,
     compute_content_hash,
+    deterministic_resume_parser,
+    extract_complete_document,
     parse_resume_file_pipeline,
 )
+from app.services.storage_service import upload_resume_asset
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/resumes", tags=["Resumes"])
@@ -114,6 +120,12 @@ def _doc_to_response(doc: dict) -> ResumeResponse:
         content_hash=doc.get("content_hash", ""),
         original_resume=doc.get("original_resume") or {},
         original_text=doc.get("original_text", ""),
+        pages=[ExtractedPage.model_validate(p) for p in (doc.get("pages") or [])],
+        page_count=int(doc.get("page_count") or 1),
+        total_chars=int(doc.get("total_chars") or len(doc.get("original_text", ""))),
+        total_words=int(doc.get("total_words") or len((doc.get("original_text", "")).split())),
+        ocr_pages_count=int(doc.get("ocr_pages_count") or 0),
+        extraction_method=str(doc.get("extraction_method") or ""),
         structured_resume_data=structured,
         edited_resume=edited,
         latest_ats_score=doc.get("latest_ats_score"),
@@ -254,6 +266,202 @@ async def create_resume(
 
     saved_doc = await _get_owned_resume_doc(db, resume_id, user_id)
     logger.info("Created resume %s for user %s", resume_id, user_id)
+    return _doc_to_response(saved_doc)
+
+
+# ── PHASE 1: POST /extract (Upload, Validate, Extract All Pages + OCR, Cloudinary) ──
+
+@router.post("/extract", response_model=Phase1ExtractResponse)
+async def extract_resume_document(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(None),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """
+    Phase 1 Complete Document Extraction Endpoint:
+      1. Validate extension (.pdf, .docx, .doc), MIME, 10 MB limit, and file signature
+      2. Detect empty, corrupted, or password-protected files
+      3. Extract ALL pages preserving layout order + embedded links
+      4. Run RapidOCR automatically on scanned/image-only PDF pages
+      5. Archive original file to Cloudinary (when configured)
+      6. Return page-by-page extracted content for user verification (NO AI/ATS/job matching)
+    """
+    user_id = str(current_user["_id"])
+    file_bytes = await file.read()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    try:
+        file_ext, extracted = extract_complete_document(
+            filename=file.filename or "",
+            content_type=file.content_type,
+            file_bytes=file_bytes,
+        )
+    except ResumeValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except ResumeExtractionError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    warnings = list(extracted.warnings)
+
+    # Archive original document to Cloudinary (non-fatal if offline/unconfigured)
+    cloud_meta = upload_resume_asset(
+        file_bytes=file_bytes,
+        filename=file.filename or f"resume.{file_ext}",
+        user_id=user_id,
+    )
+
+    dup = await db.resumes.find_one({"user_id": user_id, "content_hash": extracted.content_hash})
+    duplicate_id = str(dup["_id"]) if dup else None
+    if dup:
+        warnings.append(
+            f"A resume with identical extracted content ('{dup.get('title')}') already exists in your account."
+        )
+
+    steps: Dict[str, PipelineStepStatus] = {
+        "validation": PipelineStepStatus(
+            status="completed",
+            detail=f"Validated .{file_ext.upper()} ({len(file_bytes)} bytes).",
+            timestamp=now_iso,
+        ),
+        "extraction": PipelineStepStatus(
+            status="completed",
+            detail=(
+                f"Extracted {extracted.total_words} words across {extracted.page_count} page(s) "
+                f"via {extracted.extraction_method}."
+            ),
+            timestamp=now_iso,
+        ),
+        "ocr": PipelineStepStatus(
+            status="completed" if extracted.ocr_pages_count > 0 else "skipped",
+            detail=(
+                f"OCR processed {extracted.ocr_pages_count} scanned page(s) via RapidOCR."
+                if extracted.ocr_pages_count > 0
+                else "All pages contained selectable native text."
+            ),
+            timestamp=now_iso,
+        ),
+        "cloudinary_storage": PipelineStepStatus(
+            status="completed" if cloud_meta else "skipped",
+            detail=(
+                "Original file archived to Cloudinary."
+                if cloud_meta
+                else "Cloudinary storage skipped or unavailable."
+            ),
+            timestamp=now_iso,
+        ),
+        "verification": PipelineStepStatus(
+            status="pending",
+            detail="Awaiting user verification of extracted pages before saving to MongoDB.",
+        ),
+    }
+
+    base_name = (file.filename or "Uploaded Resume").rsplit(".", 1)[0].replace("_", " ").replace("-", " ").strip()
+    suggested_title = (title or base_name or "Uploaded Resume")[:180]
+
+    original_meta = OriginalResumeMetadata(
+        source_type="uploaded",
+        filename=file.filename,
+        content_type=file.content_type,
+        file_size_bytes=len(file_bytes),
+        uploaded_at=now_iso,
+        cloudinary_url=cloud_meta.get("url") if cloud_meta else None,
+        cloudinary_public_id=cloud_meta.get("public_id") if cloud_meta else None,
+    )
+
+    return Phase1ExtractResponse(
+        suggested_title=suggested_title,
+        file_format=file_ext.upper(),
+        original_resume=original_meta,
+        original_text=extracted.original_text,
+        pages=extracted.pages,
+        page_count=extracted.page_count,
+        total_chars=extracted.total_chars,
+        total_words=extracted.total_words,
+        ocr_pages_count=extracted.ocr_pages_count,
+        extraction_method=extracted.extraction_method,
+        content_hash=extracted.content_hash,
+        warnings=warnings,
+        processing_steps=steps,
+        duplicate_existing_id=duplicate_id,
+    )
+
+
+@router.post("/extract/confirm", response_model=ResumeResponse, status_code=status.HTTP_201_CREATED)
+async def confirm_phase1_extracted_resume(
+    payload: Phase1ConfirmRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """
+    Phase 1 Storage Confirmation:
+      Preserves original_resume (including Cloudinary URL), complete original_text,
+      page-by-page layout array (`pages`), and creates an editable baseline copy (`edited_resume`)
+      in MongoDB without triggering AI analysis, ATS scoring, or job matching.
+    """
+    user_id = str(current_user["_id"])
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+
+    if payload.content_hash:
+        duplicate = await db.resumes.find_one(
+            {"user_id": user_id, "content_hash": payload.content_hash}
+        )
+        if duplicate:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Duplicate resume detected: '{duplicate.get('title')}' already holds this exact document.",
+            )
+
+    existing_count = await db.resumes.count_documents({"user_id": user_id})
+    is_default = payload.is_default or (existing_count == 0)
+    if is_default:
+        await db.resumes.update_many({"user_id": user_id}, {"$set": {"is_default": False}})
+
+    steps = dict(payload.processing_steps)
+    steps["verification"] = PipelineStepStatus(
+        status="completed", detail="User verified extracted content.", timestamp=now_iso
+    )
+    steps["mongodb_storage"] = PipelineStepStatus(
+        status="completed",
+        detail=f"Preserved {payload.page_count} page(s) and {payload.total_chars} chars in MongoDB.",
+        timestamp=now_iso,
+    )
+
+    # Create non-AI deterministic structure baseline only for TipTap editor readiness
+    baseline_structured = deterministic_resume_parser(payload.original_text).model_dump()
+    original_meta_dict = payload.original_resume.model_dump()
+    original_meta_dict["snapshot_data"] = baseline_structured
+
+    doc = {
+        "user_id": user_id,
+        "title": payload.title.strip(),
+        "target_role": "",
+        "version": "v1.0",
+        "is_default": is_default,
+        "source_type": "uploaded",
+        "processing_status": "extracted",
+        "processing_steps": {k: v.model_dump() for k, v in steps.items()},
+        "content_hash": payload.content_hash,
+        "original_resume": original_meta_dict,
+        "original_text": payload.original_text,
+        "pages": [p.model_dump() for p in payload.pages],
+        "page_count": payload.page_count,
+        "total_chars": payload.total_chars,
+        "total_words": payload.total_words,
+        "ocr_pages_count": payload.ocr_pages_count,
+        "extraction_method": payload.extraction_method,
+        "structured_resume_data": baseline_structured,
+        "edited_resume": baseline_structured,
+        "latest_ats_score": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    result = await db.resumes.insert_one(doc)
+    resume_id = str(result.inserted_id)
+    saved_doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    logger.info("Phase 1 stored extracted resume %s (%d pages) for user %s", resume_id, payload.page_count, user_id)
     return _doc_to_response(saved_doc)
 
 

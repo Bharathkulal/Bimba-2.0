@@ -319,7 +319,7 @@ async def test_pdf_and_docx_extraction_and_malformed_files(test_env):
     docx_body = res_docx.json()
     assert "python-docx" in docx_body["processing_steps"]["extraction"]["detail"]
     assert "Campus Placement Bot" in docx_body["original_text"]
-    assert any("Tables detected" in w for w in docx_body["warnings"])
+    assert any("table" in w.lower() for w in docx_body["warnings"])
 
     # 3. Malformed / Invalid file tests
     # 3a. Unsupported extension

@@ -275,13 +275,56 @@ class OriginalResumeMetadata(BaseModel):
     content_type: Optional[str] = None
     file_size_bytes: Optional[int] = None
     uploaded_at: Optional[str] = None
+    cloudinary_url: Optional[str] = None
+    cloudinary_public_id: Optional[str] = None
     snapshot_data: Optional[Dict[str, Any]] = None
+
+
+class ExtractedPage(BaseModel):
+    page_number: int
+    text: str = ""
+    char_count: int = 0
+    word_count: int = 0
+    ocr_used: bool = False
+    links: List[str] = Field(default_factory=list)
 
 
 class PipelineStepStatus(BaseModel):
     status: Literal["completed", "fallback", "skipped", "failed", "pending"]
     detail: str = ""
     timestamp: Optional[str] = None
+
+
+class Phase1ExtractResponse(BaseModel):
+    suggested_title: str
+    file_format: str
+    original_resume: OriginalResumeMetadata
+    original_text: str
+    pages: List[ExtractedPage] = Field(default_factory=list)
+    page_count: int = 1
+    total_chars: int = 0
+    total_words: int = 0
+    ocr_pages_count: int = 0
+    extraction_method: str = ""
+    content_hash: str
+    warnings: List[str] = Field(default_factory=list)
+    processing_steps: Dict[str, PipelineStepStatus] = Field(default_factory=dict)
+    duplicate_existing_id: Optional[str] = None
+
+
+class Phase1ConfirmRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    original_resume: OriginalResumeMetadata
+    original_text: str
+    pages: List[ExtractedPage] = Field(default_factory=list)
+    page_count: int = 1
+    total_chars: int = 0
+    total_words: int = 0
+    ocr_pages_count: int = 0
+    extraction_method: str = ""
+    content_hash: str
+    processing_steps: Dict[str, PipelineStepStatus] = Field(default_factory=dict)
+    is_default: bool = False
 
 
 class ResumeResponse(BaseModel):
@@ -297,6 +340,12 @@ class ResumeResponse(BaseModel):
     content_hash: str = ""
     original_resume: Dict[str, Any] = Field(default_factory=dict)
     original_text: str = ""
+    pages: List[ExtractedPage] = Field(default_factory=list)
+    page_count: int = 1
+    total_chars: int = 0
+    total_words: int = 0
+    ocr_pages_count: int = 0
+    extraction_method: str = ""
     structured_resume_data: Optional[ResumeData] = None
     edited_resume: ResumeData
     latest_ats_score: Optional[int] = None

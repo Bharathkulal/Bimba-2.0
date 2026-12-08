@@ -274,7 +274,7 @@ export default function ResumePage({ user }) {
               className="inline-flex items-center gap-2 bg-[#181818] hover:bg-[#222222] text-white hover:text-[#E5C34B] border border-[#292929] hover:border-[#E5C34B]/40 font-bold text-xs uppercase tracking-wider px-5 py-3.5 rounded-xl transition-all cursor-pointer"
             >
               <UploadCloud className="w-4 h-4 text-[#E5C34B]" />
-              <span>Upload PDF / DOCX</span>
+              <span>Upload PDF / DOCX / DOC</span>
             </button>
             <button
               type="button"
@@ -362,7 +362,7 @@ export default function ResumePage({ user }) {
                 onClick={() => setViewMode('upload')}
                 className="px-4 py-2.5 rounded-xl bg-[#181818] border border-[#292929] hover:border-[#E5C34B]/40 text-xs font-semibold text-white cursor-pointer"
               >
-                Upload PDF / DOCX
+                Upload PDF / DOCX / DOC
               </button>
               <button
                 type="button"
