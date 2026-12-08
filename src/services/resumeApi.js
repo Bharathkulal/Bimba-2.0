@@ -275,6 +275,53 @@ export const resumeApi = {
     return request(`/api/v1/resumes/${id}/pipeline`);
   },
 
+  // ── Phase 2: AI Parsing, Source Mapping & Content Verification ──────────────
+  startPhase2Parse(id) {
+    return request(`/api/v1/resumes/${id}/parse`, {
+      method: 'POST',
+    });
+  },
+
+  retryPhase2Parse(id) {
+    return request(`/api/v1/resumes/${id}/parse/retry`, {
+      method: 'POST',
+    });
+  },
+
+  getPhase2ParseStatus(id) {
+    return request(`/api/v1/resumes/${id}/parse-status`);
+  },
+
+  getPhase2Parsed(id) {
+    return request(`/api/v1/resumes/${id}/parsed`);
+  },
+
+  getPhase2VerificationReport(id) {
+    return request(`/api/v1/resumes/${id}/verification-report`);
+  },
+
+  getPhase2MissingContent(id) {
+    return request(`/api/v1/resumes/${id}/missing-content`);
+  },
+
+  getPhase2SourceMapping(id) {
+    return request(`/api/v1/resumes/${id}/source-mapping`);
+  },
+
+  updatePhase2Parsed(id, payload) {
+    return request(`/api/v1/resumes/${id}/parsed`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  approvePhase2Parsed(id, payload = { confirm_review_acknowledged: true }) {
+    return request(`/api/v1/resumes/${id}/parse/approve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async downloadResumePdf(id, filenameFallback = 'resume.pdf') {
     const token = getAuthToken();
     if (!token) {

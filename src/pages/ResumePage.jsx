@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { createEmptyResumeData, resumeApi } from '../services/resumeApi';
 import ResumeUploadFlow from '../components/resume/ResumeUploadFlow';
+import Phase2VerificationFlow from '../components/resume/Phase2VerificationFlow';
 import ResumeEditorWorkspace from '../components/resume/ResumeEditorWorkspace';
 import ATSDiagnosticsPanel from '../components/resume/ATSDiagnosticsPanel';
 import ResumePreview from '../components/resume/ResumePreview';
@@ -143,6 +144,20 @@ export default function ResumePage({ user }) {
     }
   };
 
+  const handleOpenPhase2 = async (resumeId) => {
+    setBusyId(resumeId);
+    setActionError('');
+    try {
+      const fullDoc = await resumeApi.getResume(resumeId);
+      setActiveResume(fullDoc);
+      setViewMode('parse');
+    } catch (err) {
+      setActionError(err.message || 'Could not load Phase 2 parsing view.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDuplicate = async (id) => {
     setBusyId(id);
     setActionError('');
@@ -202,7 +217,7 @@ export default function ResumePage({ user }) {
     }
   };
 
-  // Sub-views: Upload, Editor, ATS Diagnostics
+  // Sub-views: Upload (Phase 1), Parse & Verify (Phase 2), Editor, ATS Diagnostics
   if (viewMode === 'upload') {
     return (
       <ResumeUploadFlow
@@ -210,6 +225,20 @@ export default function ResumePage({ user }) {
         onUploadConfirmed={(saved) => {
           setResumes((prev) => [saved, ...prev]);
           setActiveResume(saved);
+          setViewMode('parse');
+        }}
+      />
+    );
+  }
+
+  if (viewMode === 'parse' && activeResume) {
+    return (
+      <Phase2VerificationFlow
+        resumeRecord={activeResume}
+        onBack={() => setViewMode('list')}
+        onApproved={(approvedDoc) => {
+          setActiveResume(approvedDoc);
+          setResumes((prev) => prev.map((r) => (r.id === approvedDoc.id ? approvedDoc : r)));
           setViewMode('editor');
         }}
       />
@@ -433,6 +462,17 @@ export default function ResumePage({ user }) {
                         <Eye className="w-3.5 h-3.5" />
                         <span>Preview</span>
                       </button>
+                      {(resume.source_type === 'uploaded' || resume.original_text) && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleOpenPhase2(resume.id)}
+                          className="px-3 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-orange-500/40 text-xs font-semibold text-orange-400 hover:text-orange-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>{resume.phase2_approved ? 'Verification' : 'AI Parse & Verify'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={isBusy}

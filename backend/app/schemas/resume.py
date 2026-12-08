@@ -349,6 +349,16 @@ class ResumeResponse(BaseModel):
     structured_resume_data: Optional[ResumeData] = None
     edited_resume: ResumeData
     latest_ats_score: Optional[int] = None
+    # Phase 2 fields (populated once Phase 2 runs, safe defaults for existing resumes)
+    phase2_status: str = "pending"
+    phase2_approved: bool = False
+    phase2_approved_at: Optional[str] = None
+    phase2_provider_used: Optional[str] = None
+    phase2_stages: List["Phase2StageInfo"] = Field(default_factory=list)
+    phase2_parsed_data: Optional["Phase2ParsedResume"] = None
+    phase2_source_mapping: List["SourceMappingEntry"] = Field(default_factory=list)
+    phase2_verification_report: Optional["ContentVerificationReport"] = None
+    phase2_error: Optional[str] = None
     created_at: str
     updated_at: str
 
@@ -474,3 +484,355 @@ class PipelineSummaryResponse(BaseModel):
     skill_gap: SkillGapResult
     matched_jobs: List[MatchedJobItem] = Field(default_factory=list)
     processing_steps: Dict[str, PipelineStepStatus] = Field(default_factory=dict)
+
+
+# ── Phase 2: AI Parsing, Source Mapping & Content Verification Schemas ─────────
+
+VerificationCategory = Literal[
+    "preserved",
+    "reworded",
+    "unclassified",
+    "missing",
+    "ambiguous",
+    "unreadable",
+    "potentially_duplicated",
+]
+
+FieldVerificationStatus = Literal[
+    "verified",
+    "reworded",
+    "needs_review",
+    "ambiguous",
+    "unclassified",
+]
+
+
+class SourceMappingEntry(BaseModel):
+    mapping_id: str = Field(default_factory=_new_id)
+    section_key: str
+    item_id: str = ""
+    field_label: str = ""
+    parsed_value: Any = None
+    source_text: str = ""
+    source_page: Optional[int] = None
+    source_section: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+    confidence_signals: List[str] = Field(default_factory=list)
+    flagged_for_review: bool = False
+
+
+class Phase2PersonalInfo(BaseModel):
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    location: Optional[str] = None
+    headline: Optional[str] = None
+    linkedin: Optional[str] = None
+    github: Optional[str] = None
+    portfolio: Optional[str] = None
+    other_links: List[str] = Field(default_factory=list)
+    source_page: Optional[int] = None
+    source_text: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+
+class Phase2ProfessionalSummary(BaseModel):
+    career_objective: Optional[str] = None
+    professional_summary: Optional[str] = None
+    personal_introduction: Optional[str] = None
+    career_profile: Optional[str] = None
+    source_page: Optional[int] = None
+    source_text: str = ""
+    source_section: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+
+class Phase2EducationItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    institution: Optional[str] = None
+    degree: Optional[str] = None
+    course: Optional[str] = None
+    specialization: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    graduation_year: Optional[str] = None
+    cgpa_or_percentage: Optional[str] = None
+    relevant_details: List[str] = Field(default_factory=list)
+    source_page: Optional[int] = None
+    source_text: str = ""
+    source_section: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+
+class Phase2WorkExperienceItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    company_name: Optional[str] = None
+    job_title: Optional[str] = None
+    employment_type: Optional[str] = None
+    location: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    current: bool = False
+    responsibilities: List[str] = Field(default_factory=list)
+    achievements: List[str] = Field(default_factory=list)
+    technologies_used: List[str] = Field(default_factory=list)
+    project_contributions: List[str] = Field(default_factory=list)
+    source_page: Optional[int] = None
+    source_text: str = ""
+    source_section: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+
+class Phase2InternshipItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    organization: Optional[str] = None
+    internship_title: Optional[str] = None
+    duration: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    location: Optional[str] = None
+    responsibilities: List[str] = Field(default_factory=list)
+    technologies: List[str] = Field(default_factory=list)
+    achievements: List[str] = Field(default_factory=list)
+    description: Optional[str] = None
+    source_page: Optional[int] = None
+    source_text: str = ""
+    source_section: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+
+class Phase2ProjectItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    project_title: Optional[str] = None
+    description: Optional[str] = None
+    technologies_used: List[str] = Field(default_factory=list)
+    project_role: Optional[str] = None
+    key_features: List[str] = Field(default_factory=list)
+    achievements: List[str] = Field(default_factory=list)
+    github_url: Optional[str] = None
+    live_url: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    source_page: Optional[int] = None
+    source_text: str = ""
+    source_section: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+
+class Phase2TechnicalSkills(BaseModel):
+    programming_languages: List[str] = Field(default_factory=list)
+    frameworks: List[str] = Field(default_factory=list)
+    libraries: List[str] = Field(default_factory=list)
+    databases: List[str] = Field(default_factory=list)
+    developer_tools: List[str] = Field(default_factory=list)
+    cloud_technologies: List[str] = Field(default_factory=list)
+    ai_ml_technologies: List[str] = Field(default_factory=list)
+    other_technical_skills: List[str] = Field(default_factory=list)
+    source_page: Optional[int] = None
+    source_text: str = ""
+    source_section: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+    def all_unique(self) -> List[str]:
+        seen: set[str] = set()
+        out: List[str] = []
+        for bucket in (
+            self.programming_languages,
+            self.frameworks,
+            self.libraries,
+            self.databases,
+            self.developer_tools,
+            self.cloud_technologies,
+            self.ai_ml_technologies,
+            self.other_technical_skills,
+        ):
+            for sk in bucket:
+                cleaned = str(sk).strip()
+                if cleaned and cleaned.lower() not in seen:
+                    seen.add(cleaned.lower())
+                    out.append(cleaned)
+        return out
+
+
+class Phase2CertificationItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    certification_name: Optional[str] = None
+    issuing_organization: Optional[str] = None
+    issue_date: Optional[str] = None
+    expiry_date: Optional[str] = None
+    credential_id: Optional[str] = None
+    credential_url: Optional[str] = None
+    source_page: Optional[int] = None
+    source_text: str = ""
+    source_section: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+
+class Phase2AdditionalInfo(BaseModel):
+    achievements: List[str] = Field(default_factory=list)
+    awards: List[str] = Field(default_factory=list)
+    publications: List[str] = Field(default_factory=list)
+    research: List[str] = Field(default_factory=list)
+    volunteer_experience: List[str] = Field(default_factory=list)
+    languages: List[str] = Field(default_factory=list)
+    hobbies: List[str] = Field(default_factory=list)
+    positions_of_responsibility: List[str] = Field(default_factory=list)
+    professional_memberships: List[str] = Field(default_factory=list)
+    references: List[str] = Field(default_factory=list)
+    other_information: List[str] = Field(default_factory=list)
+    source_page: Optional[int] = None
+    source_text: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+
+class Phase2CustomSection(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    section_title: str = "Additional Section"
+    items: List[str] = Field(default_factory=list)
+    raw_text: str = ""
+    source_page: Optional[int] = None
+    source_text: str = ""
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "needs_review"
+
+
+class UncategorizedContentItem(BaseModel):
+    id: str = Field(default_factory=_new_id)
+    text: str
+    source_page: Optional[int] = None
+    source_section: str = ""
+    reason: str = "Could not confidently assign to a standard resume category."
+    confidence: int = 0
+    verification_status: FieldVerificationStatus = "unclassified"
+    assigned_section: Optional[str] = None
+    resolved: bool = False
+
+
+class Phase2ParsedResume(BaseModel):
+    personal_info: Phase2PersonalInfo = Field(default_factory=Phase2PersonalInfo)
+    professional_summary: Phase2ProfessionalSummary = Field(default_factory=Phase2ProfessionalSummary)
+    education: List[Phase2EducationItem] = Field(default_factory=list)
+    work_experience: List[Phase2WorkExperienceItem] = Field(default_factory=list)
+    internships: List[Phase2InternshipItem] = Field(default_factory=list)
+    projects: List[Phase2ProjectItem] = Field(default_factory=list)
+    technical_skills: Phase2TechnicalSkills = Field(default_factory=Phase2TechnicalSkills)
+    soft_skills: List[str] = Field(default_factory=list)
+    certifications: List[Phase2CertificationItem] = Field(default_factory=list)
+    additional_information: Phase2AdditionalInfo = Field(default_factory=Phase2AdditionalInfo)
+    custom_sections: List[Phase2CustomSection] = Field(default_factory=list)
+    uncategorized_content: List[UncategorizedContentItem] = Field(default_factory=list)
+
+
+class ContentVerificationItem(BaseModel):
+    item_id: str = Field(default_factory=_new_id)
+    original_text: str
+    page_number: int = 1
+    detected_section: str = "General"
+    category: VerificationCategory
+    matched_section: Optional[str] = None
+    matched_value_preview: Optional[str] = None
+    similarity_score: float = 0.0
+    reason: str = ""
+    user_action: Optional[str] = None
+    resolved: bool = False
+
+
+class SectionConfidenceSummary(BaseModel):
+    section_key: str
+    label: str
+    items_count: int = 0
+    confidence_percentage: int = 0
+    low_confidence_count: int = 0
+    signals: List[str] = Field(default_factory=list)
+
+
+class ContentVerificationReport(BaseModel):
+    total_original_pages: int = 1
+    total_extracted_words: int = 0
+    total_identified_items: int = 0
+    total_successfully_parsed_items: int = 0
+    preserved_count: int = 0
+    reworded_count: int = 0
+    unclassified_count: int = 0
+    missing_count: int = 0
+    ambiguous_count: int = 0
+    unreadable_count: int = 0
+    potentially_duplicated_count: int = 0
+    content_coverage_percentage: float = 0.0
+    strict_preserved_percentage: float = 0.0
+    requires_manual_review: bool = False
+    section_confidences: List[SectionConfidenceSummary] = Field(default_factory=list)
+    items: List[ContentVerificationItem] = Field(default_factory=list)
+
+
+class Phase2StageInfo(BaseModel):
+    key: str
+    label: str
+    status: Literal["pending", "in_progress", "completed", "failed", "skipped"] = "pending"
+    detail: str = ""
+    timestamp: Optional[str] = None
+
+
+class Phase2StatusResponse(BaseModel):
+    resume_id: str
+    phase2_status: Literal["pending", "parsing", "verifying", "review_required", "completed", "failed"] = "pending"
+    phase2_approved: bool = False
+    phase2_approved_at: Optional[str] = None
+    provider_used: Optional[str] = None
+    provider_attempts: List[Dict[str, str]] = Field(default_factory=list)
+    chunk_count: int = 0
+    chunks_processed: int = 0
+    error: Optional[str] = None
+    stages: List[Phase2StageInfo] = Field(default_factory=list)
+
+
+class Phase2ParsedResponse(BaseModel):
+    resume_id: str
+    phase2_status: str
+    phase2_approved: bool
+    phase2_provider_used: Optional[str] = None
+    parsed_data: Phase2ParsedResume
+    section_confidences: List[SectionConfidenceSummary] = Field(default_factory=list)
+    source_mapping: List[SourceMappingEntry] = Field(default_factory=list)
+    verification_report: Optional[ContentVerificationReport] = None
+
+
+class Phase2MissingContentResponse(BaseModel):
+    resume_id: str
+    missing_items: List[ContentVerificationItem] = Field(default_factory=list)
+    unclassified_items: List[ContentVerificationItem] = Field(default_factory=list)
+    ambiguous_items: List[ContentVerificationItem] = Field(default_factory=list)
+    unreadable_items: List[ContentVerificationItem] = Field(default_factory=list)
+    duplicate_items: List[ContentVerificationItem] = Field(default_factory=list)
+    uncategorized_content: List[UncategorizedContentItem] = Field(default_factory=list)
+
+
+class Phase2ContentResolutionAction(BaseModel):
+    item_id: str
+    action: Literal["assign_section", "keep_custom_section", "confirm_information"]
+    target_section: Optional[str] = None
+    custom_section_title: Optional[str] = None
+    edited_text: Optional[str] = None
+
+
+class Phase2UpdateRequest(BaseModel):
+    parsed_data: Optional[Phase2ParsedResume] = None
+    resolutions: List[Phase2ContentResolutionAction] = Field(default_factory=list)
+
+
+class Phase2ApproveRequest(BaseModel):
+    parsed_data: Optional[Phase2ParsedResume] = None
+    confirm_review_acknowledged: bool = True
+
+
+ResumeResponse.model_rebuild()

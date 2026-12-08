@@ -42,17 +42,26 @@ from app.schemas.resume import (
     ATSAnalysisResponse,
     ATSAnalyzeRequest,
     ATSSuggestion,
+    ContentVerificationReport,
     ExtractedPage,
     FormattingIssue,
     OriginalResumeMetadata,
     Phase1ConfirmRequest,
     Phase1ExtractResponse,
+    Phase2ApproveRequest,
+    Phase2MissingContentResponse,
+    Phase2ParsedResponse,
+    Phase2ParsedResume,
+    Phase2StageInfo,
+    Phase2StatusResponse,
+    Phase2UpdateRequest,
     PipelineStepStatus,
     PipelineSummaryResponse,
     ResumeCreate,
     ResumeData,
     ResumeResponse,
     ResumeUpdate,
+    SourceMappingEntry,
     UploadConfirmRequest,
     UploadParsePreviewResponse,
     legacy_sections_to_resume_data,
@@ -60,6 +69,15 @@ from app.schemas.resume import (
 from app.services.ai_service import AIGatewayUnavailableError, ai_gateway
 from app.services.ats_scorer import analyze_resume_ats
 from app.services.pdf_generator import generate_resume_pdf
+from app.services.phase2_parser import (
+    apply_resolutions_to_parsed,
+    build_content_verification_report,
+    build_initial_phase2_stages,
+    build_source_mappings,
+    normalize_and_segment_pages,
+    phase2_to_canonical_resume_data,
+    run_phase2_parsing_pipeline,
+)
 from app.services.pipeline_service import (
     execute_post_storage_pipeline,
     run_job_matching,
@@ -107,6 +125,13 @@ def _doc_to_response(doc: dict) -> ResumeResponse:
 
     created_at = doc.get("created_at")
     updated_at = doc.get("updated_at")
+    approved_at = doc.get("phase2_approved_at")
+
+    p2_parsed_raw = doc.get("phase2_parsed_data")
+    p2_parsed = Phase2ParsedResume.model_validate(p2_parsed_raw) if p2_parsed_raw else None
+    p2_report_raw = doc.get("phase2_verification_report")
+    p2_report = ContentVerificationReport.model_validate(p2_report_raw) if p2_report_raw else None
+
     return ResumeResponse(
         id=str(doc["_id"]),
         user_id=doc["user_id"],
@@ -129,6 +154,15 @@ def _doc_to_response(doc: dict) -> ResumeResponse:
         structured_resume_data=structured,
         edited_resume=edited,
         latest_ats_score=doc.get("latest_ats_score"),
+        phase2_status=str(doc.get("phase2_status") or ("completed" if doc.get("source_type") == "created" else "pending")),
+        phase2_approved=bool(doc.get("phase2_approved", False)),
+        phase2_approved_at=approved_at.isoformat() if hasattr(approved_at, "isoformat") else (str(approved_at) if approved_at else None),
+        phase2_provider_used=doc.get("phase2_provider_used"),
+        phase2_stages=[Phase2StageInfo.model_validate(s) for s in (doc.get("phase2_stages") or [])],
+        phase2_parsed_data=p2_parsed,
+        phase2_source_mapping=[SourceMappingEntry.model_validate(m) for m in (doc.get("phase2_source_mapping") or [])],
+        phase2_verification_report=p2_report,
+        phase2_error=doc.get("phase2_error"),
         created_at=created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at),
         updated_at=updated_at.isoformat() if hasattr(updated_at, "isoformat") else str(updated_at),
     )
@@ -454,6 +488,15 @@ async def confirm_phase1_extracted_resume(
         "structured_resume_data": baseline_structured,
         "edited_resume": baseline_structured,
         "latest_ats_score": None,
+        "phase2_status": "pending",
+        "phase2_approved": False,
+        "phase2_approved_at": None,
+        "phase2_stages": [s.model_dump() for s in build_initial_phase2_stages()],
+        "phase2_parsed_data": None,
+        "phase2_source_mapping": [],
+        "phase2_verification_report": None,
+        "phase2_user_resolved_ids": [],
+        "phase2_error": None,
         "created_at": now,
         "updated_at": now,
     }
@@ -969,3 +1012,374 @@ async def download_resume_pdf(
             "Cache-Control": "no-store",
         },
     )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PHASE 2: AI PARSING + SOURCE-TO-OUTPUT MAPPING + CONTENT VERIFICATION
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _build_phase2_status_response(doc: dict) -> Phase2StatusResponse:
+    approved_at = doc.get("phase2_approved_at")
+    stages_raw = doc.get("phase2_stages") or [s.model_dump() for s in build_initial_phase2_stages()]
+    return Phase2StatusResponse(
+        resume_id=str(doc["_id"]),
+        phase2_status=doc.get("phase2_status") or "pending",
+        phase2_approved=bool(doc.get("phase2_approved", False)),
+        phase2_approved_at=approved_at.isoformat() if hasattr(approved_at, "isoformat") else (str(approved_at) if approved_at else None),
+        provider_used=doc.get("phase2_provider_used"),
+        provider_attempts=doc.get("phase2_provider_attempts") or [],
+        chunk_count=int(doc.get("phase2_chunk_count") or 0),
+        chunks_processed=int(doc.get("phase2_chunks_processed") or 0),
+        error=doc.get("phase2_error"),
+        stages=[Phase2StageInfo.model_validate(s) for s in stages_raw],
+    )
+
+
+async def _execute_phase2_for_doc(
+    db: AsyncIOMotorDatabase,
+    doc: dict,
+    user_id: str,
+) -> Phase2StatusResponse:
+    resume_id = str(doc["_id"])
+    oid = _resolve_id(resume_id)
+
+    pages = [ExtractedPage.model_validate(p) for p in (doc.get("pages") or [])]
+    original_text = doc.get("original_text") or ""
+    if not original_text.strip() and not pages:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No Phase 1 extracted resume content found. Please upload and extract a document first.",
+        )
+
+    total_words = int(doc.get("total_words") or len(original_text.split()))
+    user_resolved_ids = list(doc.get("phase2_user_resolved_ids") or [])
+
+    async def _stage_callback(phase_status: str, stages: List[Phase2StageInfo], extra: Dict[str, Any]) -> None:
+        update_doc: Dict[str, Any] = {
+            "phase2_status": phase_status,
+            "processing_status": phase_status,
+            "phase2_stages": [s.model_dump() for s in stages],
+            "updated_at": datetime.now(timezone.utc),
+            **extra,
+        }
+        await db.resumes.update_one({"_id": oid, "user_id": user_id}, {"$set": update_doc})
+
+    # Mark parsing starting cleanly (clear prior error, keep Phase 1 originals immutable)
+    await db.resumes.update_one(
+        {"_id": oid, "user_id": user_id},
+        {
+            "$set": {
+                "phase2_status": "parsing",
+                "processing_status": "parsing",
+                "phase2_approved": False,
+                "phase2_error": None,
+                "phase2_stages": [s.model_dump() for s in build_initial_phase2_stages()],
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+
+    try:
+        result = await run_phase2_parsing_pipeline(
+            pages=pages,
+            original_text=original_text,
+            total_words=total_words,
+            gateway=ai_gateway,
+            stage_callback=_stage_callback,
+            user_resolved_ids=user_resolved_ids,
+        )
+    except AIGatewayUnavailableError as exc:
+        logger.warning("Phase 2 AI Gateway unavailable for resume %s: %s", resume_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"AI Parsing providers (Gemini, Groq, OpenRouter) failed or are unavailable: {exc}",
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI Parsing produced invalid structure: {exc}",
+        )
+
+    parsed_model: Phase2ParsedResume = result["parsed_data"]
+    mappings_list: List[SourceMappingEntry] = result["source_mapping"]
+    report_model: ContentVerificationReport = result["verification_report"]
+    stages_list: List[Phase2StageInfo] = result["stages"]
+
+    await db.resumes.update_one(
+        {"_id": oid, "user_id": user_id},
+        {
+            "$set": {
+                "phase2_status": "review_required",
+                "processing_status": "review_required",
+                "phase2_approved": False,
+                "phase2_provider_used": result["provider_used"],
+                "phase2_provider_attempts": result["provider_attempts"],
+                "phase2_chunk_count": result["chunk_count"],
+                "phase2_chunks_processed": result["chunks_processed"],
+                "phase2_stages": [s.model_dump() for s in stages_list],
+                "phase2_parsed_data": parsed_model.model_dump(),
+                "phase2_source_mapping": [m.model_dump() for m in mappings_list],
+                "phase2_verification_report": report_model.model_dump(),
+                "phase2_error": None,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+
+    updated_doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    return _build_phase2_status_response(updated_doc)
+
+
+@router.post("/{resume_id}/parse", response_model=Phase2StatusResponse)
+async def start_phase2_parsing(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Run Phase 2 AI parsing + source mapping + content verification on Phase 1 extracted data."""
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    return await _execute_phase2_for_doc(db, doc, user_id)
+
+
+@router.post("/{resume_id}/parse/retry", response_model=Phase2StatusResponse)
+async def retry_phase2_parsing(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Retry or re-run Phase 2 parsing using existing Phase 1 extracted text/pages."""
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    return await _execute_phase2_for_doc(db, doc, user_id)
+
+
+@router.get("/{resume_id}/parse-status", response_model=Phase2StatusResponse)
+async def get_phase2_parse_status(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Fetch real persisted Phase 2 processing stages & status."""
+    doc = await _get_owned_resume_doc(db, resume_id, str(current_user["_id"]))
+    return _build_phase2_status_response(doc)
+
+
+@router.get("/{resume_id}/parsed", response_model=Phase2ParsedResponse)
+async def get_phase2_parsed_resume(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Return structured Phase 2 parsed JSON, section confidence scores, mapping, and verification report."""
+    doc = await _get_owned_resume_doc(db, resume_id, str(current_user["_id"]))
+    raw_parsed = doc.get("phase2_parsed_data")
+    if not raw_parsed:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Phase 2 AI parsed data does not exist yet. Start parsing first.",
+        )
+    parsed = Phase2ParsedResume.model_validate(raw_parsed)
+    report_raw = doc.get("phase2_verification_report")
+    report = ContentVerificationReport.model_validate(report_raw) if report_raw else None
+    mappings = [SourceMappingEntry.model_validate(m) for m in (doc.get("phase2_source_mapping") or [])]
+    return Phase2ParsedResponse(
+        resume_id=resume_id,
+        phase2_status=doc.get("phase2_status") or "pending",
+        phase2_approved=bool(doc.get("phase2_approved", False)),
+        phase2_provider_used=doc.get("phase2_provider_used"),
+        parsed_data=parsed,
+        section_confidences=report.section_confidences if report else [],
+        source_mapping=mappings,
+        verification_report=report,
+    )
+
+
+@router.get("/{resume_id}/verification-report", response_model=ContentVerificationReport)
+async def get_phase2_verification_report(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Return Content Coverage & Verification Report comparing original vs parsed items."""
+    doc = await _get_owned_resume_doc(db, resume_id, str(current_user["_id"]))
+    report_raw = doc.get("phase2_verification_report")
+    if not report_raw:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Content verification report is not ready yet.",
+        )
+    return ContentVerificationReport.model_validate(report_raw)
+
+
+@router.get("/{resume_id}/missing-content", response_model=Phase2MissingContentResponse)
+async def get_phase2_missing_and_unclassified(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Return missing, unclassified, ambiguous, unreadable, and potentially duplicated items for review."""
+    doc = await _get_owned_resume_doc(db, resume_id, str(current_user["_id"]))
+    report_raw = doc.get("phase2_verification_report")
+    if not report_raw:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Content verification report is not ready yet.",
+        )
+    report = ContentVerificationReport.model_validate(report_raw)
+    parsed_raw = doc.get("phase2_parsed_data")
+    parsed = Phase2ParsedResume.model_validate(parsed_raw) if parsed_raw else Phase2ParsedResume()
+
+    return Phase2MissingContentResponse(
+        resume_id=resume_id,
+        missing_items=[it for it in report.items if it.category == "missing"],
+        unclassified_items=[it for it in report.items if it.category == "unclassified"],
+        ambiguous_items=[it for it in report.items if it.category == "ambiguous"],
+        unreadable_items=[it for it in report.items if it.category == "unreadable"],
+        duplicate_items=[it for it in report.items if it.category == "potentially_duplicated"],
+        uncategorized_content=parsed.uncategorized_content,
+    )
+
+
+@router.get("/{resume_id}/source-mapping", response_model=List[SourceMappingEntry])
+async def get_phase2_source_mapping(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Return full Source-to-Output mapping records with page numbers and verbatim source text."""
+    doc = await _get_owned_resume_doc(db, resume_id, str(current_user["_id"]))
+    return [SourceMappingEntry.model_validate(m) for m in (doc.get("phase2_source_mapping") or [])]
+
+
+@router.put("/{resume_id}/parsed", response_model=Phase2ParsedResponse)
+async def update_phase2_parsed_fields(
+    resume_id: str,
+    payload: Phase2UpdateRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """
+    Update parsed structured fields and/or resolve missing/unclassified items,
+    deterministically recalculating source mappings & content verification coverage.
+    Never modifies original_resume or original_text.
+    """
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+
+    base_raw = payload.parsed_data.model_dump() if payload.parsed_data else doc.get("phase2_parsed_data")
+    if not base_raw:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Phase 2 parsed data found to update.")
+    current_parsed = Phase2ParsedResume.model_validate(base_raw)
+
+    prev_report_raw = doc.get("phase2_verification_report")
+    prev_report = ContentVerificationReport.model_validate(prev_report_raw) if prev_report_raw else None
+    resolved_ids = list(doc.get("phase2_user_resolved_ids") or [])
+
+    if payload.resolutions:
+        current_parsed, resolved_ids = apply_resolutions_to_parsed(
+            parsed=current_parsed,
+            resolutions=payload.resolutions,
+            verification_report=prev_report,
+            user_resolved_ids=resolved_ids,
+        )
+
+    pages = [ExtractedPage.model_validate(p) for p in (doc.get("pages") or [])]
+    original_text = doc.get("original_text") or ""
+    total_words = int(doc.get("total_words") or len(original_text.split()))
+
+    effective_pages, content_units, _ = normalize_and_segment_pages(pages, original_text)
+    mappings = build_source_mappings(current_parsed, effective_pages, content_units)
+    report = build_content_verification_report(
+        parsed=current_parsed,
+        pages=effective_pages,
+        content_units=content_units,
+        source_mappings=mappings,
+        total_words=total_words,
+        user_resolved_ids=resolved_ids,
+    )
+
+    oid = _resolve_id(resume_id)
+    await db.resumes.update_one(
+        {"_id": oid, "user_id": user_id},
+        {
+            "$set": {
+                "phase2_parsed_data": current_parsed.model_dump(),
+                "phase2_source_mapping": [m.model_dump() for m in mappings],
+                "phase2_verification_report": report.model_dump(),
+                "phase2_user_resolved_ids": resolved_ids,
+                "phase2_approved": False,  # Explicit re-approval required after edits
+                "phase2_status": "review_required",
+                "processing_status": "review_required",
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+
+    return Phase2ParsedResponse(
+        resume_id=resume_id,
+        phase2_status="review_required",
+        phase2_approved=False,
+        phase2_provider_used=doc.get("phase2_provider_used"),
+        parsed_data=current_parsed,
+        section_confidences=report.section_confidences,
+        source_mapping=mappings,
+        verification_report=report,
+    )
+
+
+@router.post("/{resume_id}/parse/approve", response_model=ResumeResponse)
+async def approve_phase2_parsed_resume(
+    resume_id: str,
+    payload: Optional[Phase2ApproveRequest] = None,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """
+    Explicit User Approval of Phase 2 parsed resume data:
+      Saves user-approved structured data into `structured_resume_data` and `edited_resume`
+      (canonical ResumeData), marks `phase2_approved=True` & `processing_status="completed"`,
+      and preserves Phase 1 `original_resume`, `original_text`, and `pages` untouched.
+      Does NOT trigger ATS scoring or job matching (Phase 2 rule).
+    """
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+
+    raw_parsed = (
+        payload.parsed_data.model_dump()
+        if payload and payload.parsed_data is not None
+        else doc.get("phase2_parsed_data")
+    )
+    if not raw_parsed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot approve before Phase 2 parsing completes.",
+        )
+
+    approved_parsed = Phase2ParsedResume.model_validate(raw_parsed)
+    existing_fmt = (doc.get("edited_resume") or {}).get("formatting")
+    canonical = phase2_to_canonical_resume_data(approved_parsed, existing_formatting=existing_fmt)
+    canonical_dict = canonical.model_dump()
+
+    now = datetime.now(timezone.utc)
+    oid = _resolve_id(resume_id)
+    await db.resumes.update_one(
+        {"_id": oid, "user_id": user_id},
+        {
+            "$set": {
+                "phase2_parsed_data": approved_parsed.model_dump(),
+                "phase2_approved": True,
+                "phase2_approved_at": now,
+                "phase2_status": "completed",
+                "processing_status": "completed",
+                "structured_resume_data": canonical_dict,
+                "edited_resume": canonical_dict,
+                "updated_at": now,
+            }
+        },
+    )
+
+    saved = await _get_owned_resume_doc(db, resume_id, user_id)
+    logger.info("User %s explicitly approved Phase 2 parsed data for resume %s", user_id, resume_id)
+    return _doc_to_response(saved)
+

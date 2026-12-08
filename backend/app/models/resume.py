@@ -24,6 +24,26 @@ class ResumeModel(BaseModel):
     structured_resume_data: Optional[Dict[str, Any]] = None
     edited_resume: Dict[str, Any] = Field(default_factory=dict)
     latest_ats_score: Optional[int] = None
+    pages: List[Dict[str, Any]] = Field(default_factory=list)
+    page_count: int = 1
+    total_chars: int = 0
+    total_words: int = 0
+    ocr_pages_count: int = 0
+    extraction_method: str = ""
+    # Phase 2 fields
+    phase2_status: str = "pending"
+    phase2_approved: bool = False
+    phase2_approved_at: Optional[datetime] = None
+    phase2_provider_used: Optional[str] = None
+    phase2_provider_attempts: List[Dict[str, Any]] = Field(default_factory=list)
+    phase2_chunk_count: int = 0
+    phase2_chunks_processed: int = 0
+    phase2_stages: List[Dict[str, Any]] = Field(default_factory=list)
+    phase2_parsed_data: Optional[Dict[str, Any]] = None
+    phase2_source_mapping: List[Dict[str, Any]] = Field(default_factory=list)
+    phase2_verification_report: Optional[Dict[str, Any]] = None
+    phase2_user_resolved_ids: List[str] = Field(default_factory=list)
+    phase2_error: Optional[str] = None
     sections: Optional[Dict[str, Any]] = None  # legacy field preserved read-only if present
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
