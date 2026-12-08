@@ -1,25 +1,34 @@
 """
 app/services/ats_scorer.py
 --------------------------
-Real, deterministic Python-based ATS (Applicant Tracking System) Analyzer.
-Computes transparent, reproducible scores directly from canonical ResumeData
-(and optional target_role / job_description). NEVER fabricates scores.
+Phase 4: Transparent, Deterministic Python ATS (Applicant Tracking System) Analyzer.
+
+6 Weighted Scoring Categories (Total = 100):
+  1. Resume Structure                  (20 pts)
+  2. Relevant Skills                   (20 pts)
+  3. Keyword Coverage                  (20 pts)
+  4. Content Quality                   (15 pts)
+  5. Experience / Project Presentation (15 pts) — Fair student/fresher evaluation
+  6. Formatting Compatibility          (10 pts)
+
+Reproducible, explainable criteria with explicit reasons for every lost point.
 """
 from __future__ import annotations
 
 import html
 import re
+from collections import Counter
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from app.schemas.resume import (
     ATSAnalysisResponse,
+    ATSCategoryDetail,
     ATSSuggestion,
     FormattingIssue,
     ResumeData,
 )
 
-# Strong action verbs commonly scored favorably by ATS & recruiter heuristics
 ACTION_VERBS: Set[str] = {
     "accelerated", "achieved", "architected", "automated", "built", "configured",
     "created", "decreased", "delivered", "deployed", "designed", "developed",
@@ -39,9 +48,18 @@ WEAK_PHRASES = (
     "assisted in",
     "duties included",
     "tasked with",
+    "in charge of",
 )
 
-# Common English stopwords for JD keyword extraction
+UNSUPPORTED_SUPERLATIVES = (
+    "world class",
+    "best ever",
+    "guaranteed 100%",
+    "ninja",
+    "rockstar",
+    "guru",
+)
+
 _STOPWORDS: Set[str] = {
     "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "can",
     "could", "do", "does", "for", "from", "had", "has", "have", "he", "her",
@@ -60,8 +78,6 @@ _STOPWORDS: Set[str] = {
     "etc", "new", "well", "within", "across", "based", "build", "building",
 }
 
-# Curated technical taxonomy used ONLY to infer relevant industry terms when
-# matching against a target role title or extracting structured tech tokens from a JD.
 KNOWN_TECH_KEYWORDS: Set[str] = {
     "python", "java", "javascript", "typescript", "c++", "c#", "go", "rust", "sql",
     "nosql", "react", "next.js", "vue", "angular", "node.js", "express", "fastapi",
@@ -89,13 +105,10 @@ ROLE_KEYWORD_PROFILES: Dict[str, List[str]] = {
 
 
 def strip_html(raw_html: str) -> Tuple[str, List[str]]:
-    """
-    Strip HTML tags from TipTap content, returning clean plain text and individual bullet/line strings.
-    """
+    """Strip HTML tags from TipTap content, returning clean plain text and individual bullet lines."""
     if not raw_html:
         return "", []
 
-    # Extract <li> blocks first as separate bullet items
     li_matches = re.findall(r"<li[^>]*>(.*?)</li>", raw_html, flags=re.IGNORECASE | re.DOTALL)
     bullet_lines: List[str] = []
     for m in li_matches:
@@ -104,7 +117,6 @@ def strip_html(raw_html: str) -> Tuple[str, List[str]]:
         if txt:
             bullet_lines.append(txt)
 
-    # Also inspect <p> lines if no <li> items existed
     plain = re.sub(r"</(p|li|div|h[1-6]|br)>", "\n", raw_html, flags=re.IGNORECASE)
     plain = html.unescape(re.sub(r"<[^>]+>", " ", plain))
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in plain.split("\n") if ln.strip()]
@@ -116,22 +128,17 @@ def strip_html(raw_html: str) -> Tuple[str, List[str]]:
 
 
 def _extract_target_keywords(target_role: str, job_description: str) -> Tuple[List[str], str]:
-    """
-    Determine exact target keywords from job_description if provided, else from target_role profile.
-    """
     jd = (job_description or "").strip()
     role = (target_role or "").strip()
 
     if jd:
         jd_lower = jd.lower()
         found: List[str] = []
-        # 1. Extract known technical multi-word and single-word terms in JD
         for kw in sorted(KNOWN_TECH_KEYWORDS):
             pattern = r"(?<![a-z0-9])" + re.escape(kw) + r"(?![a-z0-9])"
             if re.search(pattern, jd_lower):
                 found.append(kw)
 
-        # 2. Extract prominent domain nouns/tokens if JD is short or non-tech
         tokens = re.findall(r"[a-zA-Z][a-zA-Z0-9+#./-]{1,25}", jd_lower)
         freq: Dict[str, int] = {}
         for tok in tokens:
@@ -139,7 +146,6 @@ def _extract_target_keywords(target_role: str, job_description: str) -> Tuple[Li
             if len(tok_clean) >= 2 and tok_clean not in _STOPWORDS and not tok_clean.isdigit():
                 freq[tok_clean] = freq.get(tok_clean, 0) + 1
 
-        # Add top recurring domain words not already captured
         for tok_clean, _cnt in sorted(freq.items(), key=lambda x: (-x[1], x[0])):
             if tok_clean not in found and len(found) < 24:
                 found.append(tok_clean)
@@ -157,7 +163,6 @@ def _extract_target_keywords(target_role: str, job_description: str) -> Tuple[Li
         if matched_profile_kws:
             return matched_profile_kws[:18], role
 
-        # Fallback: tokens directly from role string + core engineering readiness keywords
         role_tokens = [
             t.lower()
             for t in re.findall(r"[a-zA-Z0-9+#.-]{2,}", role)
@@ -166,6 +171,19 @@ def _extract_target_keywords(target_role: str, job_description: str) -> Tuple[Li
         return role_tokens, role
 
     return [], "General ATS Readiness"
+
+
+def _detect_repeated_phrases(bullets: List[str]) -> List[str]:
+    """Detect repeated 3-word phrases across bullet points or starting verbs."""
+    if len(bullets) < 3:
+        return []
+    trigrams: Counter[str] = Counter()
+    for b in bullets:
+        words = [w for w in re.findall(r"[a-z]+", b.lower()) if w not in _STOPWORDS]
+        for i in range(len(words) - 2):
+            tri = " ".join(words[i : i + 3])
+            trigrams[tri] += 1
+    return [phrase for phrase, count in trigrams.items() if count >= 3][:5]
 
 
 def analyze_resume_ats(
@@ -177,13 +195,17 @@ def analyze_resume_ats(
     original_text: str = "",
 ) -> ATSAnalysisResponse:
     """
-    Execute genuine multi-factor Python ATS analysis on `resume_data`.
-    Returns an ATSAnalysisResponse with transparent scores and actionable diagnostics.
+    Phase 4 Deterministic 6-Category ATS Analysis (Total = 100 pts):
+      1. Resume Structure                  (20)
+      2. Relevant Skills                   (20)
+      3. Keyword Coverage                  (20)
+      4. Content Quality                   (15)
+      5. Experience / Project Presentation (15)
+      6. Formatting Compatibility          (10)
     """
     now_iso = datetime.now(timezone.utc).isoformat()
     effective_role = (target_role or resume_data.personal_info.headline or "").strip()
 
-    # Collect all plain text across sections
     summary_text, _ = strip_html(resume_data.summary_html)
     exp_texts: List[str] = []
     exp_bullets: List[str] = []
@@ -231,146 +253,113 @@ def analyze_resume_ats(
     full_corpus = (narrative_corpus + " " + " ".join(skills_lower)).strip()
     words = re.findall(r"\b\w+\b", full_corpus)
     word_count = len(words)
-
     all_bullets = exp_bullets + proj_bullets + ach_bullets
+
+    # Detect Student/Fresher profile fairly (has projects/education but no full-time experience, or has internship)
+    has_non_intern_exp = any(
+        "intern" not in (e.role or "").lower() for e in resume_data.experience
+    )
+    fresher_evaluated = (not has_non_intern_exp) and (
+        len(resume_data.projects) > 0 or len(resume_data.education) > 0 or len(resume_data.experience) > 0
+    )
 
     strengths: List[str] = []
     suggestions: List[ATSSuggestion] = []
     formatting_issues: List[FormattingIssue] = []
 
-    # ── 1. Completeness & Contactability (0–20 pts) ───────────────────────────
-    completeness = 0
+    # ── 1. RESUME STRUCTURE (0–20 pts) ────────────────────────────────────────
+    structure_score = 0
+    structure_lost: List[str] = []
+    structure_tips: List[str] = []
     pi = resume_data.personal_info
+
     if pi.full_name.strip():
-        completeness += 3
+        structure_score += 3
     else:
+        structure_lost.append("Missing full name (-3 pts).")
+        structure_tips.append("Add your full name in the Personal Information header.")
         suggestions.append(ATSSuggestion(
-            section="personal_info",
-            priority="high",
+            section="personal_info", priority="high",
             issue="Missing candidate full name.",
-            action="Add your full name in the Personal Info header.",
+            action="Add your full name in Personal Information.",
         ))
 
     if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", pi.email.strip()):
-        completeness += 3
+        structure_score += 3
     else:
+        structure_lost.append("Missing or invalid email address (-3 pts).")
+        structure_tips.append("Include a valid contact email address.")
         suggestions.append(ATSSuggestion(
-            section="personal_info",
-            priority="high",
+            section="personal_info", priority="high",
             issue="Missing or invalid email address.",
-            action="Add a professional email address so recruiters and ATS parsers can index your contact info.",
+            action="Add a professional email address so ATS systems can index your contact details.",
         ))
 
     if len(re.sub(r"\D", "", pi.phone or "")) >= 7:
-        completeness += 2
+        structure_score += 2
     else:
-        suggestions.append(ATSSuggestion(
-            section="personal_info",
-            priority="medium",
-            issue="Phone number missing or incomplete.",
-            action="Include a reachable phone number in your header.",
-        ))
+        structure_lost.append("Phone number missing or incomplete (-2 pts).")
+        structure_tips.append("Add a valid reachable phone number.")
 
     if pi.linkedin.strip() or pi.github.strip() or pi.portfolio.strip():
-        completeness += 2
-        strengths.append("Includes professional profile links (GitHub/LinkedIn/Portfolio).")
+        structure_score += 2
+        strengths.append("Includes verifiable professional links (LinkedIn/GitHub/Portfolio).")
     else:
-        suggestions.append(ATSSuggestion(
-            section="personal_info",
-            priority="low",
-            issue="No LinkedIn, GitHub, or Portfolio URLs found.",
-            action="Add GitHub or LinkedIn links to boost technical recruiter verification.",
-        ))
+        structure_lost.append("No LinkedIn, GitHub, or Portfolio links (-2 pts).")
+        structure_tips.append("Include GitHub or LinkedIn URLs for technical verification.")
 
-    if len(summary_text.split()) >= 15:
-        completeness += 2
-        strengths.append("Clear career summary/objective provided.")
+    if len(summary_text.split()) >= 12:
+        structure_score += 2
+        strengths.append("Clear career summary/objective section present.")
     else:
+        structure_lost.append("Professional summary is missing or under 12 words (-2 pts).")
+        structure_tips.append("Add a 2–3 sentence summary grounded in your verified projects/skills.")
         suggestions.append(ATSSuggestion(
-            section="summary",
-            priority="medium",
-            issue="Professional summary is missing or too brief (<15 words).",
-            action="Write a focused 2-3 sentence summary highlighting your degree/role and core stack.",
+            section="summary", priority="medium",
+            issue="Summary/Career Objective is missing or too brief.",
+            action="Use the AI 'Improve Summary' tool to craft a concise summary from your verified details.",
         ))
 
     if len(resume_data.education) > 0:
-        completeness += 3
+        structure_score += 3
     else:
+        structure_lost.append("Education section empty (-3 pts).")
+        structure_tips.append("Add your degree, college/university, and graduation timeline.")
         suggestions.append(ATSSuggestion(
-            section="education",
-            priority="high",
+            section="education", priority="high",
             issue="No education entries present.",
-            action="Add your degree, institution, and graduation timeline.",
+            action="Add at least one education record with institution and degree.",
         ))
 
     if len(skills_list) >= 3:
-        completeness += 2
+        structure_score += 2
     else:
+        structure_lost.append("Fewer than 3 skills listed (-2 pts).")
+        structure_tips.append("Populate Technical Skills with languages, frameworks, and tools.")
         suggestions.append(ATSSuggestion(
-            section="technical_skills",
-            priority="high",
-            issue="Fewer than 3 skills listed in Technical Skills.",
-            action="Add concrete programming languages, frameworks, and tools.",
+            section="technical_skills", priority="high",
+            issue="Skills section contains fewer than 3 skills.",
+            action="List concrete languages, frameworks, databases, and tools you have applied.",
         ))
 
     if len(resume_data.experience) > 0 or len(resume_data.projects) > 0:
-        completeness += 3
-        strengths.append("Contains hands-on experience and/or project execution evidence.")
+        structure_score += 3
     else:
+        structure_lost.append("No projects, internships, or experience entries (-3 pts).")
+        structure_tips.append("Add hands-on academic/personal projects, internships, or work experience.")
         suggestions.append(ATSSuggestion(
-            section="experience",
-            priority="high",
+            section="projects", priority="high",
             issue="Neither work experience nor projects are listed.",
-            action="Add internships, work experience, or technical projects with measurable deliverables.",
+            action="Add real academic/personal projects or internships demonstrating practical skills.",
         ))
 
-    # ── 2. Keyword & Role Alignment (0–30 pts) ────────────────────────────────
-    target_keywords, role_label = _extract_target_keywords(effective_role, job_description or "")
-    matched_keywords: List[str] = []
-    missing_keywords: List[str] = []
-
-    if target_keywords:
-        for kw in target_keywords:
-            pattern = r"(?<![a-z0-9])" + re.escape(kw.lower()) + r"(?![a-z0-9])"
-            if re.search(pattern, full_corpus):
-                matched_keywords.append(kw)
-            else:
-                missing_keywords.append(kw)
-
-        ratio = len(matched_keywords) / len(target_keywords)
-        keyword_score = round(ratio * 30)
-        if ratio >= 0.7:
-            strengths.append(f"Strong keyword alignment ({len(matched_keywords)}/{len(target_keywords)}) for {role_label}.")
-        elif missing_keywords:
-            suggestions.append(ATSSuggestion(
-                section="technical_skills",
-                priority="high" if ratio < 0.4 else "medium",
-                issue=f"Missing {len(missing_keywords)} relevant keywords for {role_label}: {', '.join(missing_keywords[:5])}.",
-                action="Only add missing keywords if you genuinely possess those skills, and weave them into project/experience bullets.",
-            ))
-    else:
-        # No JD or recognized role keyword profile provided: score based on recognizable technical vocabulary breadth
-        found_tech = []
-        for kw in sorted(KNOWN_TECH_KEYWORDS):
-            pattern = r"(?<![a-z0-9])" + re.escape(kw) + r"(?![a-z0-9])"
-            if re.search(pattern, full_corpus):
-                found_tech.append(kw)
-        matched_keywords = found_tech[:25]
-        # Up to 30 pts proportional to recognizable domain terms (12+ terms = full 30 pts)
-        keyword_score = min(30, round((len(matched_keywords) / 12) * 30)) if word_count > 20 else 0
-        if len(matched_keywords) < 5 and word_count > 0:
-            suggestions.append(ATSSuggestion(
-                section="summary",
-                priority="medium",
-                issue="Specify a Target Role or paste a Job Description for tailored keyword scoring.",
-                action="Enter your target job description in ATS Diagnostics to measure exact keyword overlap.",
-            ))
-
-    # ── 3. Skills Depth & Contextual Proof (0–20 pts) ─────────────────────────
+    # ── 2. RELEVANT SKILLS (0–20 pts) ─────────────────────────────────────────
     verified_in_context: List[str] = []
     listed_only: List[str] = []
+    skills_lost: List[str] = []
+    skills_tips: List[str] = []
 
-    context_text = " ".join(exp_texts + proj_texts + ach_texts).lower()
+    context_text = " ".join(exp_texts + proj_texts + ach_texts + custom_texts).lower()
     for sk in skills_list:
         pattern = r"(?<![a-z0-9])" + re.escape(sk.lower()) + r"(?![a-z0-9])"
         if re.search(pattern, context_text):
@@ -379,150 +368,295 @@ def analyze_resume_ats(
             listed_only.append(sk)
 
     if len(skills_list) == 0:
-        skills_depth = 0
+        skills_score = 0
+        skills_lost.append("No skills listed (-20 pts).")
+        skills_tips.append("Add verified technical and soft skills from your projects and coursework.")
     else:
         breadth_pts = min(10, round((len(skills_list) / 10) * 10))
         context_ratio = len(verified_in_context) / len(skills_list)
         context_pts = round(context_ratio * 10)
-        skills_depth = min(20, breadth_pts + context_pts)
+        skills_score = min(20, breadth_pts + context_pts)
 
+        if breadth_pts < 10:
+            skills_lost.append(f"Skills breadth covers {len(skills_list)}/10 benchmarked skills (-{10 - breadth_pts} pts).")
+            skills_tips.append("Include additional genuine frameworks, databases, or tools you have used.")
+        if context_pts < 10:
+            skills_lost.append(f"{len(listed_only)} listed skill(s) lack narrative proof in Projects/Experience (-{10 - context_pts} pts).")
+            skills_tips.append(f"Demonstrate {', '.join(listed_only[:4])} inside real project or experience descriptions.")
         if len(verified_in_context) >= 4:
-            strengths.append(
-                f"{len(verified_in_context)} skills are backed by real evidence inside Experience/Projects."
-            )
+            strengths.append(f"{len(verified_in_context)} skills are verified in Experience/Project context.")
         if listed_only:
             suggestions.append(ATSSuggestion(
-                section="projects",
-                priority="medium",
-                issue=f"{len(listed_only)} listed skills never appear in Experience or Projects ({', '.join(listed_only[:4])}).",
-                action="Mention how you applied these tools in specific project or work bullet points.",
+                section="projects", priority="medium",
+                issue=f"{len(listed_only)} listed skill(s) never appear in Project or Experience narratives ({', '.join(listed_only[:4])}).",
+                action="Reference how you applied these tools in your actual project or internship bullets.",
             ))
 
-    # ── 4. Impact Metrics & Action Verbs (0–15 pts) ───────────────────────────
-    quantified_bullets = 0
-    action_verb_bullets = 0
-    weak_phrase_hits = 0
+    # ── 3. KEYWORD COVERAGE (0–20 pts) ────────────────────────────────────────
+    target_keywords, role_label = _extract_target_keywords(effective_role, job_description or "")
+    matched_keywords: List[str] = []
+    missing_keywords: List[str] = []
+    keyword_lost: List[str] = []
+    keyword_tips: List[str] = []
 
-    metric_regex = re.compile(r"(\d+(?:\.\d+)?%|\$\s?\d+|₹\s?\d+|\b\d+(?:\.\d+)?\s*(?:x|ms|s|sec|mins?|hrs?|users|students|requests|api|k|m|lpa)\b|\b\d{2,}\b)", re.I)
+    if target_keywords:
+        for kw in target_keywords:
+            pattern = r"(?<![a-z0-9])" + re.escape(kw.lower()) + r"(?![a-z0-9])"
+            if re.search(pattern, full_corpus):
+                matched_keywords.append(kw)
+            else:
+                missing_keywords.append(kw)
+        ratio = len(matched_keywords) / len(target_keywords)
+        keyword_score = round(ratio * 20)
+        if ratio >= 0.7:
+            strengths.append(f"Strong keyword alignment ({len(matched_keywords)}/{len(target_keywords)}) for {role_label}.")
+        if missing_keywords:
+            keyword_lost.append(f"Missing {len(missing_keywords)} target keyword(s) for {role_label}: {', '.join(missing_keywords[:5])} (-{20 - keyword_score} pts).")
+            keyword_tips.append("Only add missing keywords if you genuinely have experience with them.")
+            suggestions.append(ATSSuggestion(
+                section="technical_skills", priority="high" if ratio < 0.4 else "medium",
+                issue=f"Missing {len(missing_keywords)} relevant keywords for {role_label}: {', '.join(missing_keywords[:5])}.",
+                action="Only include keywords you genuinely possess and incorporate them accurately into project descriptions.",
+            ))
+    else:
+        found_tech = []
+        for kw in sorted(KNOWN_TECH_KEYWORDS):
+            pattern = r"(?<![a-z0-9])" + re.escape(kw) + r"(?![a-z0-9])"
+            if re.search(pattern, full_corpus):
+                found_tech.append(kw)
+        matched_keywords = found_tech[:25]
+        keyword_score = min(20, round((len(matched_keywords) / 10) * 20)) if word_count > 20 else 0
+        if keyword_score < 20:
+            keyword_lost.append(f"Recognized {len(matched_keywords)} industry keywords without a Target Role (-{20 - keyword_score} pts).")
+            keyword_tips.append("Set a Target Role or paste a Job Description for tailored keyword analysis.")
+
+    # ── 4. CONTENT QUALITY (0–15 pts) ─────────────────────────────────────────
+    content_quality_score = 0
+    quality_lost: List[str] = []
+    quality_tips: List[str] = []
+
+    action_verb_bullets = 0
+    weak_verbs_found: List[str] = []
+    repeated_phrases = _detect_repeated_phrases(all_bullets)
+    placeholder_claims = len(re.findall(r"\[X%?\]|\bTBD\b|\bTODO\b", full_corpus, re.I))
 
     for b in all_bullets:
         b_lower = b.lower().strip()
         first_word = re.sub(r"[^a-z]", "", b_lower.split()[0]) if b_lower.split() else ""
         if first_word in ACTION_VERBS:
             action_verb_bullets += 1
+        for wp in WEAK_PHRASES:
+            if wp in b_lower and wp not in weak_verbs_found:
+                weak_verbs_found.append(wp)
+
+    superlative_hits = [s for s in UNSUPPORTED_SUPERLATIVES if s in full_corpus]
+
+    if word_count < 25:
+        content_quality_score = 0
+        quality_lost.append("Insufficient narrative text to evaluate clarity (-15 pts).")
+        quality_tips.append("Populate descriptions across summary, education, and projects/experience.")
+    else:
+        if len(all_bullets) > 0:
+            verb_ratio = action_verb_bullets / len(all_bullets)
+            clarity_pts = 5 if len([b for b in all_bullets if 6 <= len(b.split()) <= 42]) / len(all_bullets) >= 0.7 else 3
+            verb_pts = min(6, round(verb_ratio * 6))
+            grammar_hygiene_pts = 4
+            content_quality_score = verb_pts + clarity_pts + grammar_hygiene_pts
+            if verb_pts < 6:
+                quality_lost.append(f"{len(all_bullets) - action_verb_bullets} bullet(s) do not start with a strong action verb (-{6 - verb_pts} pts).")
+                quality_tips.append("Use AI 'Action Verb Suggestions' to strengthen bullet openings.")
+        else:
+            # Prose-only resume without bullets yet
+            content_quality_score = 6
+            quality_lost.append("Descriptions lack concise bullet-point structure (-9 pts).")
+            quality_tips.append("Convert long paragraphs into concise scannable bullet points.")
+
+        if weak_verbs_found:
+            penalty = min(3, len(weak_verbs_found) + 1)
+            content_quality_score = max(0, content_quality_score - penalty)
+            quality_lost.append(f"Passive phrasing found: {', '.join(weak_verbs_found[:3])} (-{penalty} pts).")
+            quality_tips.append("Replace 'worked on' / 'responsible for' with ownership verbs via AI Assistant.")
+            suggestions.append(ATSSuggestion(
+                section="experience", priority="medium",
+                issue=f"Found passive phrases ({', '.join(weak_verbs_found[:3])}).",
+                action="Use AI 'Improve Bullet Points' or 'Make Professional' to strengthen clarity.",
+            ))
+
+        if repeated_phrases:
+            content_quality_score = max(0, content_quality_score - 2)
+            quality_lost.append(f"Repeated phrasing detected ({', '.join(repeated_phrases[:2])}) (-2 pts).")
+            quality_tips.append("Vary phrasing across items while keeping facts accurate.")
+
+        if placeholder_claims > 0 or superlative_hits:
+            content_quality_score = max(0, content_quality_score - 2)
+            quality_lost.append("Contains unresolved placeholders or unsupported claims (-2 pts).")
+            quality_tips.append("Replace placeholders like [X%] with verified metrics or remove them.")
+
+    # ── 5. EXPERIENCE / PROJECT PRESENTATION (0–15 pts, fresher-fair) ────────
+    quantified_bullets = 0
+    metric_regex = re.compile(
+        r"(\d+(?:\.\d+)?%|\$\s?\d+|₹\s?\d+|\b\d+(?:\.\d+)?\s*(?:x|ms|s|sec|mins?|hrs?|users|students|requests|api|k|m|lpa)\b|\b\d{2,}\b)",
+        re.I,
+    )
+    for b in all_bullets:
         if metric_regex.search(b):
             quantified_bullets += 1
-        if any(wp in b_lower for wp in WEAK_PHRASES):
-            weak_phrase_hits += 1
 
-    if len(all_bullets) == 0:
-        impact_score = 0
-        if len(resume_data.experience) > 0 or len(resume_data.projects) > 0:
-            suggestions.append(ATSSuggestion(
-                section="experience",
-                priority="high",
-                issue="Experience/Projects lack structured bullet points.",
-                action="Convert paragraph descriptions into concise bullet points starting with strong action verbs.",
-            ))
+    exp_proj_score = 0
+    exp_proj_lost: List[str] = []
+    exp_proj_tips: List[str] = []
+
+    practical_entries = len(resume_data.experience) + len(resume_data.projects)
+    if practical_entries == 0:
+        exp_proj_score = 0
+        exp_proj_lost.append("No projects, internships, or experience entries listed (-15 pts).")
+        exp_proj_tips.append("Add academic/personal projects or internships describing technologies and outcomes.")
     else:
-        verb_ratio = action_verb_bullets / len(all_bullets)
-        quant_ratio = quantified_bullets / len(all_bullets)
-        impact_score = min(15, round(verb_ratio * 8 + min(1.0, quant_ratio * 2) * 7))
-        if weak_phrase_hits > 0:
-            impact_score = max(0, impact_score - min(3, weak_phrase_hits))
-            suggestions.append(ATSSuggestion(
-                section="experience",
-                priority="medium",
-                issue=f"Found {weak_phrase_hits} passive phrase(s) like 'responsible for' or 'worked on'.",
-                action="Replace passive phrasing with ownership verbs (e.g., Engineered, Automated, Built, Reduced).",
-            ))
-        if quantified_bullets == 0:
-            suggestions.append(ATSSuggestion(
-                section="projects",
-                priority="high",
-                issue="Zero measurable metrics found in bullet points.",
-                action="Add real outcomes where applicable (e.g., latency reduced, accuracy %, users served, test coverage).",
-            ))
-        else:
-            strengths.append(f"{quantified_bullets} bullet point(s) demonstrate concrete quantified impact.")
+        # Fair presentation scoring: practical evidence (6) + structured bullets/tech detail (5) + verified metrics/outcomes (4)
+        evidence_pts = min(6, practical_entries * 3)
+        tech_rich_count = sum(1 for p in resume_data.projects if len(p.tech_stack) >= 2) + (len(resume_data.experience) if len(skills_list) >= 3 else 0)
+        detail_pts = 5 if (len(all_bullets) >= 2 and tech_rich_count >= 1) else (3 if len(all_bullets) >= 1 else 1)
+        metric_pts = min(4, quantified_bullets * 2)
+        exp_proj_score = min(15, evidence_pts + detail_pts + metric_pts)
 
-    # ── 5. Formatting & ATS Parseability (0–15 pts) ───────────────────────────
-    formatting_score = 15
+        if evidence_pts < 6:
+            exp_proj_lost.append("Adding 2+ detailed Projects/Internships/Experience items raises presentation depth.")
+        if detail_pts < 5:
+            exp_proj_lost.append(f"Limited bullet & technology stack detail (-{5 - detail_pts} pts).")
+            exp_proj_tips.append("List technologies used and structured bullet contributions on each Project/Experience.")
+        if metric_pts < 4:
+            exp_proj_lost.append(f"Limited measurable outcomes where applicable (-{4 - metric_pts} pts).")
+            exp_proj_tips.append("Add real metrics (users served, latency, dataset size, accuracy) only where verified.")
+            if quantified_bullets == 0:
+                suggestions.append(ATSSuggestion(
+                    section="projects", priority="high",
+                    issue="No measurable outcomes found in project or experience bullets.",
+                    action="Include real verified metrics (e.g., requests/day, response time, dataset size) if applicable.",
+                ))
+        if quantified_bullets > 0:
+            strengths.append(f"{quantified_bullets} bullet(s) provide concrete measurable outcomes.")
+        if fresher_evaluated:
+            strengths.append("Evaluated fairly using student/fresher criteria (projects, internships, education, and skills).")
+
+    # ── 6. FORMATTING COMPATIBILITY (0–10 pts) ────────────────────────────────
+    fmt_score = 10
+    fmt_lost: List[str] = []
+    fmt_tips: List[str] = []
 
     if word_count == 0:
-        formatting_score = 0
+        fmt_score = 0
+        fmt_lost.append("Document contains no readable text (-10 pts).")
         formatting_issues.append(FormattingIssue(
-            severity="high",
-            issue="Resume contains almost no readable content.",
-            recommendation="Populate your resume sections before running ATS screening.",
+            severity="high", issue="Resume contains no readable content.",
+            recommendation="Add structured resume content before running ATS checks.",
         ))
     else:
-        if word_count < 120:
-            formatting_score -= 5
+        if word_count < 110:
+            fmt_score -= 3
+            fmt_lost.append(f"Low content density ({word_count} words) (-3 pts).")
             formatting_issues.append(FormattingIssue(
-                severity="high",
-                issue=f"Low content density ({word_count} words).",
-                recommendation="Aim for 300–750 words for student/early-career ATS resumes.",
+                severity="high", issue=f"Low content density ({word_count} words).",
+                recommendation="Aim for clear multi-bullet coverage (250–800+ words depending on career stage).",
             ))
-        elif word_count > 1100:
-            formatting_score -= 3
+        elif word_count > 2200:
+            fmt_score -= 1
+            fmt_lost.append(f"Very dense multi-page volume ({word_count} words) (-1 pt).")
             formatting_issues.append(FormattingIssue(
-                severity="medium",
-                issue=f"Resume is very dense ({word_count} words) and may exceed 2 pages.",
-                recommendation="Trim older or repetitive bullets to stay crisp and scannable.",
+                severity="low", issue=f"Dense multi-page content ({word_count} words).",
+                recommendation="Ensure key skills and highlights remain clear on Page 1.",
             ))
         else:
-            strengths.append(f"Healthy ATS content length ({word_count} words).")
+            strengths.append(f"Readable ATS word density ({word_count} words).")
 
-        # Long walls of text inside individual bullets
-        long_bullets = [b for b in all_bullets if len(b.split()) > 45]
+        long_bullets = [b for b in all_bullets if len(b.split()) > 55]
         if long_bullets:
-            formatting_score -= 3
+            fmt_score -= 2
+            fmt_lost.append(f"{len(long_bullets)} bullet(s) exceed 55 words (-2 pts).")
             formatting_issues.append(FormattingIssue(
-                severity="medium",
-                issue=f"{len(long_bullets)} bullet point(s) exceed 45 words.",
-                recommendation="Keep individual bullets to 1-2 lines (15-30 words) for recruiter scan speed.",
+                severity="medium", issue=f"{len(long_bullets)} overly long bullet point(s).",
+                recommendation="Split long walls of text into crisp 1–2 line bullet points.",
             ))
 
-        # Check for missing dates on experience/education
         missing_dates = any(
-            not (e.start_date.strip() or e.end_date.strip())
-            for e in resume_data.experience
+            not (e.start_date.strip() or e.end_date.strip()) for e in resume_data.experience
         ) or any(
-            not (ed.start_date.strip() or ed.end_date.strip())
-            for ed in resume_data.education
+            not (ed.start_date.strip() or ed.end_date.strip()) for ed in resume_data.education
         )
         if missing_dates:
-            formatting_score -= 2
+            fmt_score -= 2
+            fmt_lost.append("Missing dates on Experience or Education entries (-2 pts).")
             formatting_issues.append(FormattingIssue(
-                severity="low",
-                issue="One or more Experience or Education entries are missing dates.",
-                recommendation="Include start/end dates or expected graduation year for timeline parsing.",
+                severity="low", issue="Some Education or Experience items are missing dates.",
+                recommendation="Add start/end dates or graduation year for chronological ATS parsing.",
             ))
 
-        # Check raw original text anomalies if uploaded
         if original_text and "|" in original_text and original_text.count("|") > 10:
-            formatting_score -= 2
+            fmt_score -= 2
+            fmt_lost.append("Original document contained complex pipe/table columns (-2 pts).")
             formatting_issues.append(FormattingIssue(
-                severity="medium",
-                issue="Source document used multi-column tables.",
-                recommendation="Export using Bimba AI's single-column ATS templates for clean parser ordering.",
+                severity="medium", issue="Source upload used table or column layouts.",
+                recommendation="Export via single-column ATS templates after review for cleanest parsing.",
             ))
 
-    formatting_score = max(0, min(15, formatting_score))
-    overall_score = max(0, min(100, completeness + keyword_score + skills_depth + impact_score + formatting_score))
+    fmt_score = max(0, min(10, fmt_score))
+
+    overall_score = max(
+        0,
+        min(
+            100,
+            structure_score + skills_score + keyword_score + content_quality_score + exp_proj_score + fmt_score,
+        ),
+    )
+
+    category_details = [
+        ATSCategoryDetail(
+            key="resume_structure", label="Resume Structure",
+            score=structure_score, max_score=20,
+            reasons_for_lost_points=structure_lost, how_to_improve=structure_tips,
+        ),
+        ATSCategoryDetail(
+            key="relevant_skills", label="Relevant Skills",
+            score=skills_score, max_score=20,
+            reasons_for_lost_points=skills_lost, how_to_improve=skills_tips,
+        ),
+        ATSCategoryDetail(
+            key="keyword_coverage", label="Keyword Coverage",
+            score=keyword_score, max_score=20,
+            reasons_for_lost_points=keyword_lost, how_to_improve=keyword_tips,
+        ),
+        ATSCategoryDetail(
+            key="content_quality", label="Content Quality",
+            score=content_quality_score, max_score=15,
+            reasons_for_lost_points=quality_lost, how_to_improve=quality_tips,
+        ),
+        ATSCategoryDetail(
+            key="experience_project_quality", label="Experience / Project Presentation",
+            score=exp_proj_score, max_score=15,
+            reasons_for_lost_points=exp_proj_lost, how_to_improve=exp_proj_tips,
+        ),
+        ATSCategoryDetail(
+            key="formatting_compatibility", label="Formatting Compatibility",
+            score=fmt_score, max_score=10,
+            reasons_for_lost_points=fmt_lost, how_to_improve=fmt_tips,
+        ),
+    ]
 
     return ATSAnalysisResponse(
         resume_id=resume_id,
         user_id=user_id,
         overall_score=overall_score,
         breakdown={
-            "completeness": completeness,
-            "keyword_match": keyword_score,
-            "skills_depth": skills_depth,
-            "impact_metrics": impact_score,
-            "formatting": formatting_score,
+            "resume_structure": structure_score,
+            "relevant_skills": skills_score,
+            "keyword_coverage": keyword_score,
+            "content_quality": content_quality_score,
+            "experience_project_quality": exp_proj_score,
+            "formatting_compatibility": fmt_score,
         },
+        category_details=category_details,
+        fresher_evaluated=fresher_evaluated,
+        repeated_phrases=repeated_phrases,
+        weak_verbs_found=weak_verbs_found,
         matched_keywords=matched_keywords,
         missing_keywords=missing_keywords,
         skills_analysis={

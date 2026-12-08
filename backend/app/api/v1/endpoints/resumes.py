@@ -39,8 +39,11 @@ from app.db.mongodb import get_database
 from app.schemas.resume import (
     AIAssistRequest,
     AIAssistResponse,
+    AIDecisionRequest,
+    AIModificationRecord,
     ATSAnalysisResponse,
     ATSAnalyzeRequest,
+    ATSCategoryDetail,
     ATSSuggestion,
     ContentVerificationReport,
     ExtractedPage,
@@ -61,6 +64,7 @@ from app.schemas.resume import (
     ResumeData,
     ResumeResponse,
     ResumeUpdate,
+    ResumeVersionSnapshot,
     SourceMappingEntry,
     UploadConfirmRequest,
     UploadParsePreviewResponse,
@@ -166,6 +170,8 @@ def _doc_to_response(doc: dict) -> ResumeResponse:
         phase2_source_mapping=[SourceMappingEntry.model_validate(m) for m in (doc.get("phase2_source_mapping") or [])],
         phase2_verification_report=p2_report,
         phase3_section_reviews=dict(doc.get("phase3_section_reviews") or {}),
+        version_history=[ResumeVersionSnapshot.model_validate(v) for v in (doc.get("version_history") or [])],
+        ai_modification_history=[AIModificationRecord.model_validate(m) for m in (doc.get("ai_modification_history") or [])],
         phase2_error=doc.get("phase2_error"),
         created_at=created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at),
         updated_at=updated_at.isoformat() if hasattr(updated_at, "isoformat") else str(updated_at),
@@ -181,12 +187,19 @@ def _ats_doc_to_response(doc: dict) -> ATSAnalysisResponse:
         overall_score=int(doc.get("overall_score", 0)),
         breakdown=doc.get("breakdown")
         or {
-            "completeness": 0,
-            "keyword_match": doc.get("keyword_score", 0),
-            "skills_depth": 0,
-            "impact_metrics": doc.get("impact_score", 0),
-            "formatting": doc.get("formatting_score", 0),
+            "resume_structure": 0,
+            "relevant_skills": 0,
+            "keyword_coverage": doc.get("keyword_score", 0),
+            "content_quality": 0,
+            "experience_project_quality": doc.get("impact_score", 0),
+            "formatting_compatibility": doc.get("formatting_score", 0),
         },
+        category_details=[
+            ATSCategoryDetail.model_validate(cd) for cd in (doc.get("category_details") or [])
+        ],
+        fresher_evaluated=bool(doc.get("fresher_evaluated", False)),
+        repeated_phrases=doc.get("repeated_phrases") or [],
+        weak_verbs_found=doc.get("weak_verbs_found") or [],
         matched_keywords=doc.get("matched_keywords") or [],
         missing_keywords=doc.get("missing_keywords") or [],
         skills_analysis=doc.get("skills_analysis") or {"verified_in_context": [], "listed_only": []},
@@ -697,12 +710,25 @@ async def update_resume(
     elif payload.sections is not None:
         updates["edited_resume"] = legacy_sections_to_resume_data(payload.sections).model_dump()
 
-    # Bump patch version automatically if caller didn't override version
+    # Bump patch version automatically if caller didn't override version & save version snapshot
     if payload.version is None and payload.edited_resume is not None:
         curr_ver = str(existing.get("version") or "v1.0")
         m = re.match(r"^v?(\d+)\.(\d+)$", curr_ver)
         if m:
             updates["version"] = f"v{m.group(1)}.{int(m.group(2)) + 1}"
+
+    if payload.edited_resume is not None:
+        prev_snapshot = ResumeVersionSnapshot(
+            version=str(existing.get("version") or "v1.0"),
+            title=str(existing.get("title") or "Untitled Resume"),
+            target_role=str(existing.get("target_role") or ""),
+            edited_resume=_extract_edited_resume_data(existing),
+            note=f"Snapshot before updating to {updates.get('version', existing.get('version', 'v1.0'))}",
+            created_at=datetime.now(timezone.utc).isoformat(),
+        ).model_dump()
+        history = list(existing.get("version_history") or [])
+        history.insert(0, prev_snapshot)
+        updates["version_history"] = history[:25]
 
     result = await db.resumes.find_one_and_update(
         {"_id": _resolve_id(resume_id), "user_id": user_id},
@@ -854,19 +880,70 @@ async def get_latest_ats_analysis(
     return _ats_doc_to_response(ats_doc)
 
 
-# ── POST /{id}/ai-assist (Before/After Section Improvement) ───────────────────
+# ── POST /{id}/ai-assist (Before/After Section Improvement + Safety Guard) ───
 
-_AI_ASSIST_SYSTEM_PROMPT = """You are an ethical, ATS-focused Career & Resume Writing Assistant.
-Improve ONLY the provided resume section text according to the user's instruction.
+_ACTION_INSTRUCTIONS: Dict[str, str] = {
+    "improve_writing": "Improve grammar, sentence flow, clarity, and professional tone while keeping every fact accurate.",
+    "make_professional": "Transform informal phrasing into polished executive/engineering language without changing meaning.",
+    "improve_bullets": "Rewrite bullet points using strong action verbs and crisp structure without inventing metrics.",
+    "simplify_content": "Make sentences clear, readable, and direct while preserving all technical details.",
+    "improve_summary": "Craft a concise 2-3 sentence professional summary grounded strictly in verified facts from the candidate resume context.",
+    "improve_project": "Improve presentation of the project description and highlight only technologies present in the candidate input/resume.",
+    "improve_experience": "Strengthen impact and ownership of the work experience wording using only facts from the original text.",
+    "action_verbs": "Replace weak or passive openings (like 'worked on', 'helped with') with strong, accurate action verbs.",
+    "grammar_correction": "Fix spelling, punctuation, and grammatical errors cleanly without adding new claims.",
+    "conciseness": "Remove redundant words and filler phrases while retaining every technical fact, tool, and number.",
+}
+
+_AI_ASSIST_SYSTEM_PROMPT = """You are an ethical, zero-fabrication Career & Resume Writing Assistant.
+Improve ONLY the provided resume section text according to the user's action/instruction.
 
 STRICT RULES:
-1. NEVER invent companies, dates, degrees, tools, percentages, user counts, or achievements that were not present in the original content.
-2. If you suggest adding a metric, use a clearly marked placeholder like [X%] or only keep metrics already supplied by the user — do NOT fabricate numbers.
-3. Return valid JSON ONLY with keys:
+1. NEVER invent companies, dates, degrees, certifications, tools/skills, percentages, dollar figures, user counts, or achievements not present in the original content or verified candidate profile.
+2. If suggesting a placeholder where an outcome could be quantified, write [X%] rather than guessing a real number.
+3. Preserve meaning completely; NEVER drop verified dates, employers, or skills unless the user asked to trim redundancy.
+4. Return valid JSON ONLY with keys:
 {
   "suggested_content": "<HTML formatted with <p> and/or <ul><li><p>...</p></li></ul> ready for TipTap editor>",
-  "rationale": "<1-2 concise sentences explaining why this phrasing improves ATS clarity and impact>"
+  "rationale": "<1-2 concise sentences explaining why this phrasing improves ATS clarity>",
+  "requires_user_input": false
 }"""
+
+
+def _verify_ai_assist_safety(
+    suggested_html: str,
+    original_content: str,
+    doc: dict,
+) -> tuple[str, bool, List[str]]:
+    """
+    Deterministic Phase 4 Safety Guard:
+    Detects any newly invented percentages, dollar/rupee figures, or metric multipliers in AI output
+    that do not exist in `original_content` or the user's verified resume corpus, strips unverified numbers
+    to `[verify metric]`, and flags `requires_user_input=True`.
+    """
+    warnings: List[str] = []
+    requires_input = False
+
+    # Build verified reference corpus
+    edited_raw = json.dumps(doc.get("edited_resume") or {})
+    source_corpus = f"{original_content} {doc.get('original_text', '')} {edited_raw}".lower()
+
+    # Check placeholders like [X%] or [verify ...]
+    if re.search(r"\[[^\]]*(?:x%|metric|number|count|verify)[^\]]*\]", suggested_html, re.I):
+        requires_input = True
+        warnings.append("Suggestion includes a metric placeholder requiring your confirmed figure before saving.")
+
+    # Check invented metric claims: percentages (e.g. 40%), currency ($50k), scale (10,000+ / 5x / 200ms)
+    metric_pattern = re.compile(r"(\b\d+(?:\.\d+)?%|\$\s?\d+(?:,\d+)*(?:[kmb])?|₹\s?\d+(?:,\d+)*|\b\d+(?:\.\d+)?\s*(?:x|ms)\b)", re.I)
+    sanitized_html = suggested_html
+    for match in metric_pattern.finditer(suggested_html):
+        token = match.group(0).strip()
+        if token.lower() not in source_corpus:
+            requires_input = True
+            warnings.append(f"Removed unverified metric '{token}' invented by AI (not in your original resume).")
+            sanitized_html = sanitized_html.replace(token, "[X%]")
+
+    return sanitized_html, requires_input, warnings
 
 
 @router.post("/{resume_id}/ai-assist", response_model=AIAssistResponse)
@@ -877,17 +954,39 @@ async def ai_improve_resume_section(
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
-    Uses Gemini -> Groq -> OpenRouter to suggest improvements for a single resume section.
-    Returns before/after comparison; NEVER automatically overwrites database content.
+    Uses Gemini -> Groq -> OpenRouter to suggest improvements for a resume section.
+    Enforces strict anti-fabrication metric verification and NEVER auto-overwrites DB.
     """
     user_id = str(current_user["_id"])
     doc = await _get_owned_resume_doc(db, resume_id, user_id)
-    effective_role = payload.target_role or doc.get("target_role") or "Software / Technology Candidate"
+    edited_data = _extract_edited_resume_data(doc)
+    effective_role = payload.target_role or doc.get("target_role") or edited_data.personal_info.headline or "Candidate"
+
+    preset_guide = _ACTION_INSTRUCTIONS.get(payload.action_type, "")
+    combined_instruction = (
+        f"{preset_guide} Additional user instruction: {payload.instruction}"
+        if preset_guide and payload.action_type != "custom"
+        else payload.instruction
+    )
+
+    verified_context = ""
+    if payload.action_type in ("improve_summary", "improve_project", "improve_experience") or payload.section_type in ("summary", "objective"):
+        verified_skills = ", ".join(edited_data.technical_skills.flattened_unique()[:25])
+        verified_edus = "; ".join(f"{e.degree} at {e.institution}" for e in edited_data.education if e.institution or e.degree)
+        verified_projs = "; ".join(p.name for p in edited_data.projects if p.name)
+        verified_context = (
+            f"\nVERIFIED CANDIDATE FACTS (Use ONLY if needed, NEVER invent beyond these):\n"
+            f"- Verified Skills: {verified_skills or 'None'}\n"
+            f"- Verified Education: {verified_edus or 'None'}\n"
+            f"- Verified Projects: {verified_projs or 'None'}\n"
+        )
 
     user_prompt = (
         f"SECTION TYPE: {payload.section_type}\n"
+        f"ACTION TYPE: {payload.action_type}\n"
         f"TARGET ROLE: {effective_role}\n"
-        f"INSTRUCTION: {payload.instruction}\n\n"
+        f"INSTRUCTION: {combined_instruction}\n"
+        f"{verified_context}\n"
         f"ORIGINAL CONTENT:\n{payload.content}"
     )
 
@@ -908,6 +1007,7 @@ async def ai_improve_resume_section(
 
     suggested = str(raw_json.get("suggested_content") or "").strip()
     rationale = str(raw_json.get("rationale") or "Refined phrasing for clarity and ATS strength.").strip()
+    model_req_input = bool(raw_json.get("requires_user_input", False))
 
     if not suggested:
         raise HTTPException(
@@ -915,14 +1015,118 @@ async def ai_improve_resume_section(
             detail="AI provider returned an empty suggestion. Original content preserved.",
         )
 
+    safe_suggested, guard_req_input, safety_warnings = _verify_ai_assist_safety(
+        suggested_html=suggested,
+        original_content=payload.content,
+        doc=doc,
+    )
+
     return AIAssistResponse(
         section_type=payload.section_type,
         item_id=payload.item_id,
+        action_type=payload.action_type,
         original_content=payload.content,
-        suggested_content=suggested,
+        suggested_content=safe_suggested,
         rationale=rationale,
         provider_used=f"{ai_res.provider} ({ai_res.model})",
+        requires_user_input=model_req_input or guard_req_input,
+        safety_warnings=safety_warnings,
     )
+
+
+@router.post("/{resume_id}/ai-assist/decision", response_model=List[AIModificationRecord])
+async def record_ai_assist_decision(
+    resume_id: str,
+    payload: AIDecisionRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Log user's Accept / Edit Manually / Reject decision on an AI suggestion."""
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+
+    record = AIModificationRecord(
+        section_type=payload.section_type,
+        item_id=payload.item_id,
+        action_type=payload.action_type,
+        original_value=payload.original_value,
+        suggested_value=payload.suggested_value,
+        accepted_value=payload.accepted_value,
+        modification_source=payload.modification_source,
+        approval_status=payload.approval_status,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+    ).model_dump()
+
+    history = list(doc.get("ai_modification_history") or [])
+    history.insert(0, record)
+    history = history[:50]
+
+    await db.resumes.update_one(
+        {"_id": _resolve_id(resume_id), "user_id": user_id},
+        {"$set": {"ai_modification_history": history, "updated_at": datetime.now(timezone.utc)}},
+    )
+    return [AIModificationRecord.model_validate(h) for h in history]
+
+
+@router.get("/{resume_id}/versions", response_model=List[ResumeVersionSnapshot])
+async def list_resume_versions(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Return previous saved editor snapshots for restoring earlier resume versions."""
+    doc = await _get_owned_resume_doc(db, resume_id, str(current_user["_id"]))
+    return [ResumeVersionSnapshot.model_validate(v) for v in (doc.get("version_history") or [])]
+
+
+@router.post("/{resume_id}/versions/{version_id}/restore", response_model=ResumeResponse)
+async def restore_resume_version(
+    resume_id: str,
+    version_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """
+    Restore an earlier saved editor version snapshot without altering original Phase 1/2 records.
+    Also pushes current state into `version_history` so the restore itself is undoable.
+    """
+    user_id = str(current_user["_id"])
+    doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    history = list(doc.get("version_history") or [])
+    target = next((v for v in history if v.get("version_id") == version_id), None)
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version snapshot not found.")
+
+    now = datetime.now(timezone.utc)
+    curr_snapshot = ResumeVersionSnapshot(
+        version=str(doc.get("version") or "v1.0"),
+        title=str(doc.get("title") or "Untitled Resume"),
+        target_role=str(doc.get("target_role") or ""),
+        edited_resume=_extract_edited_resume_data(doc),
+        note=f"Auto-snapshot before restoring {target.get('version')}",
+        created_at=now.isoformat(),
+    ).model_dump()
+    history.insert(0, curr_snapshot)
+
+    curr_ver = str(doc.get("version") or "v1.0")
+    m = re.match(r"^v?(\d+)\.(\d+)$", curr_ver)
+    next_ver = f"v{m.group(1)}.{int(m.group(2)) + 1}" if m else f"{curr_ver}.1"
+
+    updated = await db.resumes.find_one_and_update(
+        {"_id": _resolve_id(resume_id), "user_id": user_id},
+        {
+            "$set": {
+                "edited_resume": target["edited_resume"],
+                "title": target.get("title") or doc.get("title"),
+                "target_role": target.get("target_role", doc.get("target_role", "")),
+                "version": next_ver,
+                "version_history": history[:25],
+                "updated_at": now,
+            }
+        },
+        return_document=True,
+    )
+    return _doc_to_response(updated)
 
 
 # ── GET & POST /{id}/pipeline (ATS + Skill Gap + Job Matching) ────────────────

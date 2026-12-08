@@ -66,13 +66,23 @@ export default function ATSDiagnosticsPanel({ resumeRecord, onBackToEditor, onBa
   const matchedJobs = pipelineData?.matched_jobs || [];
 
   const breakdownRows = ats
-    ? [
-        { label: 'Section & Contact Completeness', score: ats.breakdown?.completeness ?? 0, max: 20 },
-        { label: 'Keyword & Role Alignment', score: ats.breakdown?.keyword_match ?? 0, max: 30 },
-        { label: 'Skills Context Depth', score: ats.breakdown?.skills_depth ?? 0, max: 20 },
-        { label: 'Quantified Impact & Action Verbs', score: ats.breakdown?.impact_metrics ?? 0, max: 15 },
-        { label: 'ATS Parseability & Formatting', score: ats.breakdown?.formatting ?? 0, max: 15 },
-      ]
+    ? (ats.category_details && ats.category_details.length > 0
+        ? ats.category_details.map((cd) => ({
+            key: cd.key,
+            label: cd.label,
+            score: cd.score,
+            max: cd.max_score,
+            lost: cd.reasons_for_lost_points || [],
+            tips: cd.how_to_improve || [],
+          }))
+        : [
+            { key: 'resume_structure', label: 'Resume Structure', score: ats.breakdown?.resume_structure ?? ats.breakdown?.completeness ?? 0, max: 20, lost: [], tips: [] },
+            { key: 'relevant_skills', label: 'Relevant Skills', score: ats.breakdown?.relevant_skills ?? ats.breakdown?.skills_depth ?? 0, max: 20, lost: [], tips: [] },
+            { key: 'keyword_coverage', label: 'Keyword Coverage', score: ats.breakdown?.keyword_coverage ?? ats.breakdown?.keyword_match ?? 0, max: 20, lost: [], tips: [] },
+            { key: 'content_quality', label: 'Content Quality', score: ats.breakdown?.content_quality ?? 0, max: 15, lost: [], tips: [] },
+            { key: 'experience_project_quality', label: 'Experience / Project Presentation', score: ats.breakdown?.experience_project_quality ?? ats.breakdown?.impact_metrics ?? 0, max: 15, lost: [], tips: [] },
+            { key: 'formatting_compatibility', label: 'Formatting Compatibility', score: ats.breakdown?.formatting_compatibility ?? ats.breakdown?.formatting ?? 0, max: 10, lost: [], tips: [] },
+          ])
     : [];
 
   return (
@@ -197,6 +207,11 @@ export default function ATSDiagnosticsPanel({ resumeRecord, onBackToEditor, onBa
                 <p className="text-xs text-[#A1A1A1] mt-2">
                   Profile: <strong className="text-white">{ats.target_role_used || 'General ATS Readiness'}</strong>
                 </p>
+                {ats.fresher_evaluated && (
+                  <span className="mt-2 inline-block text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                    Student / Fresher Fair Criteria Applied
+                  </span>
+                )}
               </div>
               <div className="mt-5 pt-4 border-t border-[#292929] grid grid-cols-2 gap-2 text-[11px] font-mono text-[#A1A1A1]">
                 <div>Words: <strong className="text-white">{ats.metrics?.word_count ?? 0}</strong></div>
@@ -207,13 +222,13 @@ export default function ATSDiagnosticsPanel({ resumeRecord, onBackToEditor, onBa
             </div>
 
             <div className="lg:col-span-8 bg-[#121212] rounded-2xl border border-[#292929] p-6 space-y-3.5">
-              <h3 className="text-sm font-bold text-white mb-1">Deterministic Score Breakdown</h3>
+              <h3 className="text-sm font-bold text-white mb-1">6-Category Transparent Score Breakdown</h3>
               {breakdownRows.map((row) => {
                 const pct = Math.round((row.score / row.max) * 100);
                 return (
-                  <div key={row.label} className="space-y-1">
+                  <div key={row.label} className="space-y-1.5 pb-2 border-b border-[#1E1E1E] last:border-b-0">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="text-neutral-200">{row.label}</span>
+                      <span className="text-neutral-200 font-semibold">{row.label}</span>
                       <span className="font-mono text-[#E5C34B] font-bold">
                         {row.score} / {row.max} ({pct}%)
                       </span>
@@ -224,6 +239,18 @@ export default function ATSDiagnosticsPanel({ resumeRecord, onBackToEditor, onBa
                         style={{ width: `${pct}%` }}
                       />
                     </div>
+                    {row.lost?.length > 0 && (
+                      <div className="text-[11px] text-amber-300/90 space-y-0.5 pt-0.5">
+                        {row.lost.map((reason, rIdx) => (
+                          <p key={rIdx}>• {reason}</p>
+                        ))}
+                      </div>
+                    )}
+                    {row.tips?.length > 0 && (
+                      <p className="text-[11px] text-[#A1A1A1]">
+                        Fix: {row.tips[0]}
+                      </p>
+                    )}
                   </div>
                 );
               })}
@@ -335,13 +362,20 @@ export default function ATSDiagnosticsPanel({ resumeRecord, onBackToEditor, onBa
               {ats.improvement_suggestions?.length > 0 ? (
                 <div className="space-y-2.5">
                   {ats.improvement_suggestions.map((sug, idx) => (
-                    <div key={idx} className="p-3 rounded-xl bg-[#0B0B0B] border border-[#292929] text-xs space-y-1">
+                    <div key={idx} className="p-3 rounded-xl bg-[#0B0B0B] border border-[#292929] text-xs space-y-1.5">
                       <div className="flex items-center justify-between">
                         <span className="font-mono text-[10px] uppercase text-[#E5C34B]">{sug.section}</span>
                         <span className="text-[10px] font-mono uppercase text-[#A1A1A1]">{sug.priority} priority</span>
                       </div>
                       <p className="font-semibold text-white">{sug.issue}</p>
                       <p className="text-[#A1A1A1]">{sug.action}</p>
+                      <button
+                        type="button"
+                        onClick={onBackToEditor}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E5C34B] hover:underline pt-0.5 cursor-pointer"
+                      >
+                        <span>Fix in AI Editor →</span>
+                      </button>
                     </div>
                   ))}
                 </div>

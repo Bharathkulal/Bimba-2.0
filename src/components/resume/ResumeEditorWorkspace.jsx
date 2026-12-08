@@ -17,11 +17,75 @@ import {
   AlertCircle,
   History,
   X,
+  Undo2,
+  Redo2,
+  RotateCcw,
 } from 'lucide-react';
 import TipTapField from './TipTapField';
 import ResumePreview from './ResumePreview';
 import AIAssistantModal from './AIAssistantModal';
 import { DEFAULT_SECTION_ORDER, resumeApi } from '../../services/resumeApi';
+
+function extractBulletTexts(htmlStr) {
+  if (!htmlStr) return [];
+  const matches = [...htmlStr.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)];
+  return matches.map((m) => m[1]);
+}
+
+function rebuildUlFromBullets(bullets) {
+  return `<ul>${bullets.map((inner) => `<li>${inner}</li>`).join('')}</ul>`;
+}
+
+function BulletOrderControls({ html, onChange }) {
+  const bullets = extractBulletTexts(html);
+  if (bullets.length < 2) return null;
+
+  const moveBullet = (idx, dir) => {
+    const target = idx + dir;
+    if (target < 0 || target >= bullets.length) return;
+    const next = [...bullets];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    onChange(rebuildUlFromBullets(next));
+  };
+
+  return (
+    <div className="p-2.5 rounded-xl bg-[#121212] border border-[#292929] space-y-1.5">
+      <span className="text-[10px] font-mono uppercase tracking-wider text-[#A1A1A1] block">
+        Reorder Bullet Points ({bullets.length})
+      </span>
+      <div className="space-y-1">
+        {bullets.map((inner, idx) => {
+          const preview = inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          return (
+            <div key={idx} className="flex items-center justify-between gap-2 text-[11px] text-neutral-300 bg-[#0B0B0B] px-2.5 py-1 rounded-lg border border-[#222222]">
+              <span className="truncate">{idx + 1}. {preview || 'Bullet'}</span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => moveBullet(idx, -1)}
+                  className="p-0.5 text-[#A1A1A1] hover:text-[#E5C34B] disabled:opacity-30 cursor-pointer"
+                  title="Move bullet up"
+                >
+                  <ArrowUp className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === bullets.length - 1}
+                  onClick={() => moveBullet(idx, 1)}
+                  className="p-0.5 text-[#A1A1A1] hover:text-[#E5C34B] disabled:opacity-30 cursor-pointer"
+                  title="Move bullet down"
+                >
+                  <ArrowDown className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 const SECTION_LABELS = {
   summary: 'Professional Summary',
@@ -58,15 +122,87 @@ export default function ResumeEditorWorkspace({
   const [errorMessage, setErrorMessage] = useState('');
   const [showFormatting, setShowFormatting] = useState(false);
   const [showOriginalModal, setShowOriginalModal] = useState(false);
+  const [showVersionsModal, setShowVersionsModal] = useState(false);
+  const [versionsList, setVersionsList] = useState(() => resumeRecord.version_history || []);
+  const [restoringVersionId, setRestoringVersionId] = useState(null);
+  const [undoStack, setUndoStack] = useState([]);
+  const [redoStack, setRedoStack] = useState([]);
+  const [confirmDelete, setConfirmDelete] = useState(null); // { key, idx, label }
   const [aiModalMeta, setAiModalMeta] = useState(null);
 
   const mutate = (updater) => {
     setData((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
+      setUndoStack((stack) => [...stack.slice(-39), prev]);
+      setRedoStack([]);
       return next;
     });
     setDirty(true);
     setSaveMessage('');
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const prevSnapshot = undoStack[undoStack.length - 1];
+    setUndoStack((s) => s.slice(0, -1));
+    setRedoStack((r) => [data, ...r]);
+    setData(prevSnapshot);
+    setDirty(true);
+    setSaveMessage('');
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const nextSnapshot = redoStack[0];
+    setRedoStack((r) => r.slice(1));
+    setUndoStack((s) => [...s, data]);
+    setData(nextSnapshot);
+    setDirty(true);
+    setSaveMessage('');
+  };
+
+  const moveListItem = (key, idx, dir) => {
+    const arr = [...(data[key] || [])];
+    const target = idx + dir;
+    if (target < 0 || target >= arr.length) return;
+    [arr[idx], arr[target]] = [arr[target], arr[idx]];
+    mutate((prev) => ({ ...prev, [key]: arr }));
+  };
+
+  const openVersionsDrawer = async () => {
+    setShowVersionsModal(true);
+    try {
+      const list = await resumeApi.listVersions(resumeRecord.id);
+      setVersionsList(Array.isArray(list) ? list : []);
+    } catch {
+      setVersionsList(resumeRecord.version_history || []);
+    }
+  };
+
+  const handleRestoreVersion = async (versionId) => {
+    setRestoringVersionId(versionId);
+    setErrorMessage('');
+    try {
+      const restored = await resumeApi.restoreVersion(resumeRecord.id, versionId);
+      setUndoStack((s) => [...s, data]);
+      setData({
+        ...restored.edited_resume,
+        section_order: restored.edited_resume?.section_order?.length
+          ? restored.edited_resume.section_order
+          : [...DEFAULT_SECTION_ORDER],
+      });
+      setTitle(restored.title || title);
+      setTargetRole(restored.target_role || '');
+      setVersionsList(restored.version_history || []);
+      setDirty(false);
+      setSaveMessage(`Restored snapshot (${restored.version})`);
+      if (onResumeUpdated) onResumeUpdated(restored);
+      setShowVersionsModal(false);
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to restore version.');
+    } finally {
+      setRestoringVersionId(null);
+    }
   };
 
   const handleSave = async () => {
@@ -139,6 +275,11 @@ export default function ResumeEditorWorkspace({
       ...prev,
       [key]: (prev[key] || []).filter((_, i) => i !== idx),
     }));
+    setConfirmDelete(null);
+  };
+
+  const requestRemoveItem = (key, idx, label) => {
+    setConfirmDelete({ key, idx, label });
   };
 
   const updateSkillCategory = (catKey, rawStr) => {
@@ -155,13 +296,14 @@ export default function ResumeEditorWorkspace({
     }));
   };
 
-  const openAiAssistant = (sectionType, label, originalContent, onAccept, itemId = null) => {
+  const openAiAssistant = (sectionType, label, originalContent, onAccept, itemId = null, defaultAction = 'improve_writing') => {
     setAiModalMeta({
       sectionType,
       itemId,
       label,
       originalContent,
       targetRole: targetRole || data.personal_info?.headline || '',
+      defaultAction,
       onAccept,
     });
   };
@@ -212,6 +354,33 @@ export default function ResumeEditorWorkspace({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              className="p-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-[#A1A1A1] hover:text-white disabled:opacity-35 cursor-pointer"
+              title="Undo change"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              className="p-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-[#A1A1A1] hover:text-white disabled:opacity-35 cursor-pointer"
+              title="Redo change"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={openVersionsDrawer}
+              className="px-3 py-2 rounded-xl bg-[#181818] hover:bg-[#222222] border border-[#292929] text-xs font-semibold text-[#A1A1A1] hover:text-white flex items-center gap-1.5 cursor-pointer"
+              title="Restore Previous Versions & View AI Modification History"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#E5C34B]" />
+              <span className="hidden sm:inline">Versions</span>
+            </button>
             {(resumeRecord.original_text || resumeRecord.structured_resume_data) && (
               <button
                 type="button"
@@ -525,8 +694,13 @@ export default function ResumeEditorWorkspace({
                   <button
                     type="button"
                     onClick={() =>
-                      openAiAssistant('summary', 'Professional Summary', data.summary_html, (suggested) =>
-                        mutate((prev) => ({ ...prev, summary_html: suggested }))
+                      openAiAssistant(
+                        'summary',
+                        'Professional Summary',
+                        data.summary_html,
+                        (suggested) => mutate((prev) => ({ ...prev, summary_html: suggested })),
+                        null,
+                        'improve_summary'
                       )
                     }
                     className="px-3 py-1.5 rounded-lg bg-[#292315] border border-[#E5C34B]/40 text-[#E5C34B] text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-[#362E1B]"
@@ -576,7 +750,25 @@ export default function ResumeEditorWorkspace({
                   <div key={exp.id || idx} className="p-4 rounded-xl bg-[#0B0B0B] border border-[#292929] space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-mono text-[#E5C34B]">Experience #{idx + 1}</span>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveListItem('experience', idx, -1)}
+                          className="p-1 text-[#A1A1A1] hover:text-[#E5C34B] disabled:opacity-25 cursor-pointer"
+                          title="Move entry up"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === (data.experience?.length || 1) - 1}
+                          onClick={() => moveListItem('experience', idx, 1)}
+                          className="p-1 text-[#A1A1A1] hover:text-[#E5C34B] disabled:opacity-25 cursor-pointer"
+                          title="Move entry down"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
@@ -585,7 +777,8 @@ export default function ResumeEditorWorkspace({
                               `Experience: ${exp.role || exp.company || '#' + (idx + 1)}`,
                               exp.description_html,
                               (suggested) => updateItem('experience', idx, 'description_html', suggested),
-                              exp.id
+                              exp.id,
+                              'improve_experience'
                             )
                           }
                           className="px-2.5 py-1 rounded-lg bg-[#292315] border border-[#E5C34B]/40 text-[#E5C34B] text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
@@ -594,7 +787,7 @@ export default function ResumeEditorWorkspace({
                         </button>
                         <button
                           type="button"
-                          onClick={() => removeItem('experience', idx)}
+                          onClick={() => requestRemoveItem('experience', idx, exp.role || exp.company || `Experience #${idx + 1}`)}
                           className="p-1 text-red-400 hover:bg-red-500/10 rounded cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -636,6 +829,10 @@ export default function ResumeEditorWorkspace({
                       onChange={(html) => updateItem('experience', idx, 'description_html', html)}
                       placeholder="Add bullet points detailing technologies used and measurable results..."
                     />
+                    <BulletOrderControls
+                      html={exp.description_html}
+                      onChange={(html) => updateItem('experience', idx, 'description_html', html)}
+                    />
                   </div>
                 ))}
               </div>
@@ -674,7 +871,25 @@ export default function ResumeEditorWorkspace({
                   <div key={proj.id || idx} className="p-4 rounded-xl bg-[#0B0B0B] border border-[#292929] space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-mono text-[#E5C34B]">Project #{idx + 1}</span>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveListItem('projects', idx, -1)}
+                          className="p-1 text-[#A1A1A1] hover:text-[#E5C34B] disabled:opacity-25 cursor-pointer"
+                          title="Move project up"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === (data.projects?.length || 1) - 1}
+                          onClick={() => moveListItem('projects', idx, 1)}
+                          className="p-1 text-[#A1A1A1] hover:text-[#E5C34B] disabled:opacity-25 cursor-pointer"
+                          title="Move project down"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
@@ -683,7 +898,8 @@ export default function ResumeEditorWorkspace({
                               `Project: ${proj.name || '#' + (idx + 1)}`,
                               proj.description_html,
                               (suggested) => updateItem('projects', idx, 'description_html', suggested),
-                              proj.id
+                              proj.id,
+                              'improve_project'
                             )
                           }
                           className="px-2.5 py-1 rounded-lg bg-[#292315] border border-[#E5C34B]/40 text-[#E5C34B] text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
@@ -692,7 +908,7 @@ export default function ResumeEditorWorkspace({
                         </button>
                         <button
                           type="button"
-                          onClick={() => removeItem('projects', idx)}
+                          onClick={() => requestRemoveItem('projects', idx, proj.name || `Project #${idx + 1}`)}
                           className="p-1 text-red-400 hover:bg-red-500/10 rounded cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -736,6 +952,10 @@ export default function ResumeEditorWorkspace({
                       value={proj.description_html}
                       onChange={(html) => updateItem('projects', idx, 'description_html', html)}
                       placeholder="Describe the architecture, problem solved, and technical outcomes..."
+                    />
+                    <BulletOrderControls
+                      html={proj.description_html}
+                      onChange={(html) => updateItem('projects', idx, 'description_html', html)}
                     />
                   </div>
                 ))}
@@ -799,7 +1019,7 @@ export default function ResumeEditorWorkspace({
                       <span className="text-xs font-mono text-[#E5C34B]">Education #{idx + 1}</span>
                       <button
                         type="button"
-                        onClick={() => removeItem('education', idx)}
+                        onClick={() => requestRemoveItem('education', idx, edu.institution || edu.degree || `Education #${idx + 1}`)}
                         className="p-1 text-red-400 hover:bg-red-500/10 rounded cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -894,7 +1114,7 @@ export default function ResumeEditorWorkspace({
                       />
                       <button
                         type="button"
-                        onClick={() => removeItem('certifications', idx)}
+                        onClick={() => requestRemoveItem('certifications', idx, cert.name || `Certification #${idx + 1}`)}
                         className="p-1.5 text-red-400 hover:bg-red-500/10 rounded cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -941,7 +1161,7 @@ export default function ResumeEditorWorkspace({
                         </button>
                         <button
                           type="button"
-                          onClick={() => removeItem('achievements', idx)}
+                          onClick={() => requestRemoveItem('achievements', idx, ach.title || `Achievement #${idx + 1}`)}
                           className="p-1 text-red-400 hover:bg-red-500/10 rounded cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -983,15 +1203,27 @@ export default function ResumeEditorWorkspace({
 
             {activeSection === 'custom_sections' && (
               <div className="space-y-4">
-                <div className="flex items-center justify-between border-b border-[#292929] pb-2">
-                  <h3 className="text-sm font-bold text-white">Custom Sections</h3>
-                  <button
-                    type="button"
-                    onClick={() => addItem('custom_sections', { title: 'Publications / Activities', content_html: '' })}
-                    className="px-3 py-1.5 rounded-lg bg-[#E5C34B] text-black font-bold text-xs flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add Section
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#292929] pb-2">
+                  <h3 className="text-sm font-bold text-white">Custom &amp; Extended Sections</h3>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {['Career Objective', 'Publications', 'Volunteer Experience', 'Languages'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => addItem('custom_sections', { title: preset, content_html: '' })}
+                        className="px-2.5 py-1 rounded-lg bg-[#181818] border border-[#292929] hover:border-[#E5C34B]/40 text-[11px] text-neutral-300 cursor-pointer"
+                      >
+                        + {preset}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => addItem('custom_sections', { title: 'Custom Section', content_html: '' })}
+                      className="px-3 py-1.5 rounded-lg bg-[#E5C34B] text-black font-bold text-xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Section
+                    </button>
+                  </div>
                 </div>
                 {data.custom_sections?.map((cs, idx) => (
                   <div key={cs.id || idx} className="p-4 rounded-xl bg-[#0B0B0B] border border-[#292929] space-y-2.5">
@@ -1005,7 +1237,7 @@ export default function ResumeEditorWorkspace({
                       />
                       <button
                         type="button"
-                        onClick={() => removeItem('custom_sections', idx)}
+                        onClick={() => requestRemoveItem('custom_sections', idx, cs.title || 'Custom Section')}
                         className="p-1.5 text-red-400 hover:bg-red-500/10 rounded cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1046,6 +1278,117 @@ export default function ResumeEditorWorkspace({
           if (aiModalMeta?.onAccept) aiModalMeta.onAccept(suggestedHtml);
         }}
       />
+
+      {/* ── Entry Delete Confirmation Modal ── */}
+      {confirmDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-[#121212] border border-red-500/40 rounded-2xl p-5 shadow-2xl space-y-4">
+            <h3 className="text-sm font-bold text-white">Confirm Entry Removal</h3>
+            <p className="text-xs text-[#A1A1A1] leading-relaxed">
+              Remove <strong className="text-white">&ldquo;{confirmDelete.label}&rdquo;</strong> from this edited resume? You can still Undo or restore earlier saved snapshots anytime.
+            </p>
+            <div className="flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(null)}
+                className="px-4 py-2 rounded-xl bg-[#181818] text-xs font-semibold text-[#A1A1A1] hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => removeItem(confirmDelete.key, confirmDelete.idx)}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirm Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Version History & AI Modification Audit Drawer ── */}
+      {showVersionsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs">
+          <div className="w-full max-w-2xl bg-[#121212] border border-[#292929] rounded-2xl p-6 shadow-2xl max-h-[85vh] overflow-y-auto space-y-5">
+            <div className="flex items-center justify-between border-b border-[#292929] pb-3">
+              <div>
+                <h3 className="text-base font-bold text-white">Version Snapshots &amp; AI History</h3>
+                <p className="text-xs text-[#A1A1A1]">
+                  Restore any saved edit snapshot cleanly without affecting your original uploaded resume.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowVersionsModal(false)}
+                className="p-1.5 rounded-lg bg-[#181818] border border-[#292929] text-[#A1A1A1] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <h4 className="text-xs font-mono uppercase tracking-wider text-[#E5C34B]">
+                Saved Versions ({versionsList.length})
+              </h4>
+              {versionsList.length === 0 ? (
+                <p className="text-xs text-[#666666] p-3 rounded-xl bg-[#0B0B0B] border border-[#292929]">
+                  No earlier snapshots yet. Click &ldquo;Save&rdquo; after editing to record automatic restore points.
+                </p>
+              ) : (
+                versionsList.map((v) => (
+                  <div
+                    key={v.version_id}
+                    className="p-3.5 rounded-xl bg-[#0B0B0B] border border-[#292929] flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-white">
+                        {v.version} — {v.title}
+                      </p>
+                      <p className="text-[11px] text-[#A1A1A1]">
+                        {v.note} • {new Date(v.created_at).toLocaleString()}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={restoringVersionId === v.version_id}
+                      onClick={() => handleRestoreVersion(v.version_id)}
+                      className="px-3 py-1.5 rounded-lg bg-[#292315] hover:bg-[#3A301C] border border-[#E5C34B]/40 text-xs font-semibold text-[#E5C34B] cursor-pointer disabled:opacity-50"
+                    >
+                      {restoringVersionId === v.version_id ? 'Restoring...' : 'Restore Version'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {resumeRecord.ai_modification_history?.length > 0 && (
+              <div className="space-y-2.5 pt-2 border-t border-[#292929]">
+                <h4 className="text-xs font-mono uppercase tracking-wider text-[#E5C34B]">
+                  Recent AI Modification Decisions ({resumeRecord.ai_modification_history.length})
+                </h4>
+                <div className="space-y-2">
+                  {resumeRecord.ai_modification_history.slice(0, 8).map((rec) => (
+                    <div key={rec.modification_id} className="p-3 rounded-xl bg-[#0B0B0B] border border-[#292929] text-xs space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-white capitalize">
+                          {rec.section_type} ({rec.action_type.replace(/_/g, ' ')})
+                        </span>
+                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-[#181818] border border-[#292929] text-[#E5C34B]">
+                          {rec.approval_status.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#A1A1A1]">
+                        Source: {rec.modification_source} • {new Date(rec.timestamp).toLocaleString()}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ── Original Snapshot Modal (Preserved Data Proof) ── */}
       {showOriginalModal && (

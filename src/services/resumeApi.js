@@ -322,6 +322,24 @@ export const resumeApi = {
     });
   },
 
+  // ── Phase 4: AI Decision Audit Log & Version Snapshots ────────────────────
+  recordAiDecision(id, payload) {
+    return request(`/api/v1/resumes/${id}/ai-assist/decision`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listVersions(id) {
+    return request(`/api/v1/resumes/${id}/versions`);
+  },
+
+  restoreVersion(id, versionId) {
+    return request(`/api/v1/resumes/${id}/versions/${versionId}/restore`, {
+      method: 'POST',
+    });
+  },
+
   async downloadResumePdf(id, filenameFallback = 'resume.pdf') {
     const token = getAuthToken();
     if (!token) {

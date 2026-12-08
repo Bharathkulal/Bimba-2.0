@@ -360,6 +360,8 @@ class ResumeResponse(BaseModel):
     phase2_source_mapping: List["SourceMappingEntry"] = Field(default_factory=list)
     phase2_verification_report: Optional["ContentVerificationReport"] = None
     phase3_section_reviews: Dict[str, str] = Field(default_factory=dict)
+    version_history: List["ResumeVersionSnapshot"] = Field(default_factory=list)
+    ai_modification_history: List["AIModificationRecord"] = Field(default_factory=list)
     phase2_error: Optional[str] = None
     created_at: str
     updated_at: str
@@ -416,12 +418,25 @@ class ATSSuggestion(BaseModel):
     action: str
 
 
+class ATSCategoryDetail(BaseModel):
+    key: str
+    label: str
+    score: int
+    max_score: int
+    reasons_for_lost_points: List[str] = Field(default_factory=list)
+    how_to_improve: List[str] = Field(default_factory=list)
+
+
 class ATSAnalysisResponse(BaseModel):
     id: Optional[str] = None
     resume_id: str
     user_id: str
     overall_score: int
-    breakdown: Dict[str, int]  # completeness, keyword_match, skills_depth, impact_metrics, formatting
+    breakdown: Dict[str, int]  # resume_structure, relevant_skills, keyword_coverage, content_quality, experience_project_quality, formatting_compatibility
+    category_details: List[ATSCategoryDetail] = Field(default_factory=list)
+    fresher_evaluated: bool = False
+    repeated_phrases: List[str] = Field(default_factory=list)
+    weak_verbs_found: List[str] = Field(default_factory=list)
     matched_keywords: List[str] = Field(default_factory=list)
     missing_keywords: List[str] = Field(default_factory=list)
     skills_analysis: Dict[str, List[str]] = Field(default_factory=dict)
@@ -435,13 +450,40 @@ class ATSAnalysisResponse(BaseModel):
 
 # ── AI Resume Assistant Schemas ────────────────────────────────────────────────
 
+AIAssistActionType = Literal[
+    "improve_writing",
+    "make_professional",
+    "improve_bullets",
+    "simplify_content",
+    "improve_summary",
+    "improve_project",
+    "improve_experience",
+    "action_verbs",
+    "grammar_correction",
+    "conciseness",
+    "custom",
+]
+
+
 class AIAssistRequest(BaseModel):
-    section_type: Literal["summary", "experience", "projects", "achievements", "skills", "custom"]
+    section_type: Literal[
+        "summary",
+        "objective",
+        "experience",
+        "internships",
+        "projects",
+        "education",
+        "achievements",
+        "skills",
+        "certifications",
+        "custom",
+    ]
     item_id: Optional[str] = None
-    content: str = Field(..., min_length=5, max_length=8000)
+    action_type: AIAssistActionType = "custom"
+    content: str = Field(..., min_length=3, max_length=100000)
     instruction: str = Field(
         default="Improve clarity, strong action verbs, and ATS keyword density without inventing facts or metrics.",
-        max_length=500,
+        max_length=2000,
     )
     target_role: Optional[str] = None
 
@@ -449,13 +491,50 @@ class AIAssistRequest(BaseModel):
 class AIAssistResponse(BaseModel):
     section_type: str
     item_id: Optional[str] = None
+    action_type: str = "custom"
     original_content: str
     suggested_content: str
     rationale: str
     provider_used: str
+    requires_user_input: bool = False
+    safety_warnings: List[str] = Field(default_factory=list)
     preserved_facts_notice: str = (
         "Review carefully before accepting. Only verified details from your input were retained."
     )
+
+
+class ResumeVersionSnapshot(BaseModel):
+    version_id: str = Field(default_factory=_new_id)
+    version: str
+    title: str
+    target_role: str = ""
+    edited_resume: ResumeData
+    note: str = "Saved edit snapshot"
+    created_at: str
+
+
+class AIModificationRecord(BaseModel):
+    modification_id: str = Field(default_factory=_new_id)
+    section_type: str
+    item_id: Optional[str] = None
+    action_type: str = "custom"
+    original_value: str
+    suggested_value: str
+    accepted_value: Optional[str] = None
+    modification_source: str = ""
+    approval_status: Literal["accepted", "edited_manually", "rejected"]
+    timestamp: str
+
+
+class AIDecisionRequest(BaseModel):
+    section_type: str
+    item_id: Optional[str] = None
+    action_type: str = "custom"
+    original_value: str
+    suggested_value: str
+    accepted_value: Optional[str] = None
+    modification_source: str = ""
+    approval_status: Literal["accepted", "edited_manually", "rejected"]
 
 
 # ── Skill Gap & Job Matching Pipeline Schemas ──────────────────────────────────
