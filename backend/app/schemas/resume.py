@@ -356,8 +356,10 @@ class ResumeResponse(BaseModel):
     phase2_provider_used: Optional[str] = None
     phase2_stages: List["Phase2StageInfo"] = Field(default_factory=list)
     phase2_parsed_data: Optional["Phase2ParsedResume"] = None
+    phase2_initial_parsed_data: Optional["Phase2ParsedResume"] = None
     phase2_source_mapping: List["SourceMappingEntry"] = Field(default_factory=list)
     phase2_verification_report: Optional["ContentVerificationReport"] = None
+    phase3_section_reviews: Dict[str, str] = Field(default_factory=dict)
     phase2_error: Optional[str] = None
     created_at: str
     updated_at: str
@@ -727,6 +729,7 @@ class Phase2ParsedResume(BaseModel):
     projects: List[Phase2ProjectItem] = Field(default_factory=list)
     technical_skills: Phase2TechnicalSkills = Field(default_factory=Phase2TechnicalSkills)
     soft_skills: List[str] = Field(default_factory=list)
+    skill_proficiencies: Dict[str, Literal["Beginner", "Intermediate", "Advanced"]] = Field(default_factory=dict)
     certifications: List[Phase2CertificationItem] = Field(default_factory=list)
     additional_information: Phase2AdditionalInfo = Field(default_factory=Phase2AdditionalInfo)
     custom_sections: List[Phase2CustomSection] = Field(default_factory=list)
@@ -802,6 +805,8 @@ class Phase2ParsedResponse(BaseModel):
     phase2_approved: bool
     phase2_provider_used: Optional[str] = None
     parsed_data: Phase2ParsedResume
+    initial_parsed_data: Optional[Phase2ParsedResume] = None
+    section_reviews: Dict[str, str] = Field(default_factory=dict)
     section_confidences: List[SectionConfidenceSummary] = Field(default_factory=list)
     source_mapping: List[SourceMappingEntry] = Field(default_factory=list)
     verification_report: Optional[ContentVerificationReport] = None
@@ -828,10 +833,12 @@ class Phase2ContentResolutionAction(BaseModel):
 class Phase2UpdateRequest(BaseModel):
     parsed_data: Optional[Phase2ParsedResume] = None
     resolutions: List[Phase2ContentResolutionAction] = Field(default_factory=list)
+    section_reviews: Optional[Dict[str, Literal["not_started", "needs_review", "missing_information", "updated", "reviewed"]]] = None
 
 
 class Phase2ApproveRequest(BaseModel):
     parsed_data: Optional[Phase2ParsedResume] = None
+    section_reviews: Optional[Dict[str, str]] = None
     confirm_review_acknowledged: bool = True
 
 

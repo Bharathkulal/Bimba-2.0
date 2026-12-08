@@ -40,8 +40,10 @@ class ResumeModel(BaseModel):
     phase2_chunks_processed: int = 0
     phase2_stages: List[Dict[str, Any]] = Field(default_factory=list)
     phase2_parsed_data: Optional[Dict[str, Any]] = None
+    phase2_initial_parsed_data: Optional[Dict[str, Any]] = None
     phase2_source_mapping: List[Dict[str, Any]] = Field(default_factory=list)
     phase2_verification_report: Optional[Dict[str, Any]] = None
+    phase3_section_reviews: Dict[str, str] = Field(default_factory=dict)
     phase2_user_resolved_ids: List[str] = Field(default_factory=list)
     phase2_error: Optional[str] = None
     sections: Optional[Dict[str, Any]] = None  # legacy field preserved read-only if present

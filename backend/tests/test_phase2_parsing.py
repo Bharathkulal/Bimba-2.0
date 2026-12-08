@@ -647,3 +647,81 @@ def test_phase2_normalization_preserves_custom_sections_and_unreadable_ocr():
     assert "summary" in sections
     assert any("HACKATHONS" in s for s in sections)
     assert any("Smart India Hackathon 2024" in u.text for u in units)
+
+
+@pytest.mark.asyncio
+async def test_phase3_review_states_proficiencies_and_immutable_originals():
+    """
+    Phase 3 backend persistence test:
+      - Verifies initial AI snapshot (`initial_parsed_data`) stays immutable across user edits
+      - Verifies `section_reviews` are never auto-marked reviewed until user submits them
+      - Verifies optional `skill_proficiencies` persist cleanly without auto-assignment
+      - Verifies Phase 1 `original_text` & `pages` remain untouched through edits & approval
+    """
+    fake_db = InMemoryDatabase()
+    app.dependency_overrides[get_database] = lambda: fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            token = await _register_user(client, "Phase3 Reviewer", "phase3@college.edu")
+            headers = {"Authorization": f"Bearer {token}"}
+
+            pdf_bytes = _make_pdf_from_pages([
+                "Aarav Nair | aarav.nair@example.edu\nTECHNICAL SKILLS\nPython, C++, MongoDB"
+            ])
+            saved_p1 = await _upload_phase1_confirm(client, headers, "Phase3_CV.pdf", pdf_bytes)
+            resume_id = saved_p1["id"]
+
+            counter = {"calls": 0}
+
+            async def _fake_gen(system_prompt: str, user_prompt: str):
+                return _comprehensive_ai_mock_response(user_prompt, counter)
+
+            with patch("app.services.ai_service.ai_gateway.generate_json", side_effect=_fake_gen):
+                p2_resp = await client.post(f"/api/v1/resumes/{resume_id}/parse", headers=headers)
+            assert p2_resp.status_code == 200
+
+            parsed_res = (await client.get(f"/api/v1/resumes/{resume_id}/parsed", headers=headers)).json()
+            assert parsed_res["section_reviews"] == {}
+            assert parsed_res["parsed_data"]["skill_proficiencies"] == {}
+            initial_name = parsed_res["initial_parsed_data"]["personal_info"]["full_name"]
+            assert initial_name == "Aarav Nair"
+
+            # Edit parsed data + set optional proficiency + mark specific sections reviewed
+            edited = parsed_res["parsed_data"]
+            edited["personal_info"]["full_name"] = "Aarav K. Nair"
+            edited["personal_info"]["other_links"] = ["https://leetcode.com/u/aarav"]
+            edited["skill_proficiencies"] = {"Python": "Advanced", "MongoDB": "Intermediate"}
+
+            upd_resp = await client.put(
+                f"/api/v1/resumes/{resume_id}/parsed",
+                headers=headers,
+                json={
+                    "parsed_data": edited,
+                    "section_reviews": {
+                        "personal_info": "reviewed",
+                        "technical_skills": "reviewed",
+                    },
+                },
+            )
+            assert upd_resp.status_code == 200, upd_resp.text
+            upd_body = upd_resp.json()
+            assert upd_body["parsed_data"]["personal_info"]["full_name"] == "Aarav K. Nair"
+            assert upd_body["initial_parsed_data"]["personal_info"]["full_name"] == "Aarav Nair"
+            assert upd_body["parsed_data"]["skill_proficiencies"]["Python"] == "Advanced"
+            assert upd_body["section_reviews"]["personal_info"] == "reviewed"
+            assert "education" not in upd_body["section_reviews"]
+
+            # Approve -> persists into edited_resume while Phase 1 original_text stays exact
+            app_resp = await client.post(
+                f"/api/v1/resumes/{resume_id}/parse/approve",
+                headers=headers,
+                json={"parsed_data": edited, "section_reviews": upd_body["section_reviews"], "confirm_review_acknowledged": True},
+            )
+            assert app_resp.status_code == 200
+            final_doc = app_resp.json()
+            assert final_doc["phase2_approved"] is True
+            assert final_doc["edited_resume"]["personal_info"]["full_name"] == "Aarav K. Nair"
+            assert final_doc["original_text"] == saved_p1["original_text"]
+    finally:
+        app.dependency_overrides.clear()
+

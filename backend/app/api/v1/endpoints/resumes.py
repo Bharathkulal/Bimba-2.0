@@ -129,6 +129,8 @@ def _doc_to_response(doc: dict) -> ResumeResponse:
 
     p2_parsed_raw = doc.get("phase2_parsed_data")
     p2_parsed = Phase2ParsedResume.model_validate(p2_parsed_raw) if p2_parsed_raw else None
+    p2_init_raw = doc.get("phase2_initial_parsed_data")
+    p2_init = Phase2ParsedResume.model_validate(p2_init_raw) if p2_init_raw else p2_parsed
     p2_report_raw = doc.get("phase2_verification_report")
     p2_report = ContentVerificationReport.model_validate(p2_report_raw) if p2_report_raw else None
 
@@ -160,8 +162,10 @@ def _doc_to_response(doc: dict) -> ResumeResponse:
         phase2_provider_used=doc.get("phase2_provider_used"),
         phase2_stages=[Phase2StageInfo.model_validate(s) for s in (doc.get("phase2_stages") or [])],
         phase2_parsed_data=p2_parsed,
+        phase2_initial_parsed_data=p2_init,
         phase2_source_mapping=[SourceMappingEntry.model_validate(m) for m in (doc.get("phase2_source_mapping") or [])],
         phase2_verification_report=p2_report,
+        phase3_section_reviews=dict(doc.get("phase3_section_reviews") or {}),
         phase2_error=doc.get("phase2_error"),
         created_at=created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at),
         updated_at=updated_at.isoformat() if hasattr(updated_at, "isoformat") else str(updated_at),
@@ -1118,8 +1122,10 @@ async def _execute_phase2_for_doc(
                 "phase2_chunks_processed": result["chunks_processed"],
                 "phase2_stages": [s.model_dump() for s in stages_list],
                 "phase2_parsed_data": parsed_model.model_dump(),
+                "phase2_initial_parsed_data": parsed_model.model_dump(),
                 "phase2_source_mapping": [m.model_dump() for m in mappings_list],
                 "phase2_verification_report": report_model.model_dump(),
+                "phase3_section_reviews": {},
                 "phase2_error": None,
                 "updated_at": datetime.now(timezone.utc),
             }
@@ -1180,6 +1186,8 @@ async def get_phase2_parsed_resume(
             detail="Phase 2 AI parsed data does not exist yet. Start parsing first.",
         )
     parsed = Phase2ParsedResume.model_validate(raw_parsed)
+    init_raw = doc.get("phase2_initial_parsed_data")
+    initial_parsed = Phase2ParsedResume.model_validate(init_raw) if init_raw else parsed
     report_raw = doc.get("phase2_verification_report")
     report = ContentVerificationReport.model_validate(report_raw) if report_raw else None
     mappings = [SourceMappingEntry.model_validate(m) for m in (doc.get("phase2_source_mapping") or [])]
@@ -1189,6 +1197,8 @@ async def get_phase2_parsed_resume(
         phase2_approved=bool(doc.get("phase2_approved", False)),
         phase2_provider_used=doc.get("phase2_provider_used"),
         parsed_data=parsed,
+        initial_parsed_data=initial_parsed,
+        section_reviews=dict(doc.get("phase3_section_reviews") or {}),
         section_confidences=report.section_confidences if report else [],
         source_mapping=mappings,
         verification_report=report,
@@ -1299,6 +1309,10 @@ async def update_phase2_parsed_fields(
         user_resolved_ids=resolved_ids,
     )
 
+    existing_reviews = dict(doc.get("phase3_section_reviews") or {})
+    if payload.section_reviews:
+        existing_reviews.update(payload.section_reviews)
+
     oid = _resolve_id(resume_id)
     await db.resumes.update_one(
         {"_id": oid, "user_id": user_id},
@@ -1308,6 +1322,7 @@ async def update_phase2_parsed_fields(
                 "phase2_source_mapping": [m.model_dump() for m in mappings],
                 "phase2_verification_report": report.model_dump(),
                 "phase2_user_resolved_ids": resolved_ids,
+                "phase3_section_reviews": existing_reviews,
                 "phase2_approved": False,  # Explicit re-approval required after edits
                 "phase2_status": "review_required",
                 "processing_status": "review_required",
@@ -1316,12 +1331,17 @@ async def update_phase2_parsed_fields(
         },
     )
 
+    init_raw = doc.get("phase2_initial_parsed_data")
+    initial_parsed = Phase2ParsedResume.model_validate(init_raw) if init_raw else current_parsed
+
     return Phase2ParsedResponse(
         resume_id=resume_id,
         phase2_status="review_required",
         phase2_approved=False,
         phase2_provider_used=doc.get("phase2_provider_used"),
         parsed_data=current_parsed,
+        initial_parsed_data=initial_parsed,
+        section_reviews=existing_reviews,
         section_confidences=report.section_confidences,
         source_mapping=mappings,
         verification_report=report,
@@ -1363,11 +1383,16 @@ async def approve_phase2_parsed_resume(
 
     now = datetime.now(timezone.utc)
     oid = _resolve_id(resume_id)
+    existing_reviews = dict(doc.get("phase3_section_reviews") or {})
+    if payload and payload.section_reviews:
+        existing_reviews.update(payload.section_reviews)
+
     await db.resumes.update_one(
         {"_id": oid, "user_id": user_id},
         {
             "$set": {
                 "phase2_parsed_data": approved_parsed.model_dump(),
+                "phase3_section_reviews": existing_reviews,
                 "phase2_approved": True,
                 "phase2_approved_at": now,
                 "phase2_status": "completed",
