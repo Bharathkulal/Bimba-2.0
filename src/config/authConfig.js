@@ -1,35 +1,14 @@
 /**
- * BIMBA AI 2.0 — Authentication Configuration
- * -------------------------------------------
- * Primary: Real FastAPI + MongoDB JWT Auth:
+ * BIMBA AI 2.0 — Real JWT Authentication Configuration
+ * -----------------------------------------------------
+ * Connects exclusively to FastAPI + MongoDB authentication endpoints:
  *   POST /api/v1/auth/register
  *   POST /api/v1/auth/login
  *   GET  /api/v1/auth/me
- *
- * Fallback for quick UI access when using demo credentials (`admin` / `Bimba@123`):
- *   - If backend is online, logs into (or auto-registers) `admin@bimba.ai` so a real JWT is issued.
- *   - If backend is offline/unreachable, falls back to local demo session so user can still preview the portal.
  */
 
 const SESSION_KEY = 'bimba_auth_session';
 export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-
-export const DEMO_CREDENTIALS = {
-  username: 'admin',
-  password: 'Bimba@123',
-  email: 'admin@bimba.ai',
-  userProfile: {
-    name: 'Admin Student',
-    full_name: 'Admin Student',
-    role: 'Student Candidate',
-    college: 'Dr. B. B. Hegde First Grade College, Kundapura',
-    email: 'admin@bimba.ai',
-    avatar: 'A',
-    program: 'BCA AI & ML',
-    batch: '2026',
-    atsScore: 94,
-  },
-};
 
 async function parseErrorResponse(res, fallbackMsg) {
   try {
@@ -61,115 +40,50 @@ export async function fetchCurrentUser(accessToken) {
     full_name: profile.full_name,
     email: profile.email,
     role: profile.role === 'student' ? 'Student Candidate' : profile.role,
-    college: 'Dr. B. B. Hegde First Grade College, Kundapura',
-    program: 'BCA AI & ML',
     avatar: (profile.full_name || profile.email || 'U').charAt(0).toUpperCase(),
   };
 }
 
-function isDemoMatch(identifier, password) {
-  const idLower = (identifier || '').trim().toLowerCase();
-  return (
-    (idLower === DEMO_CREDENTIALS.username.toLowerCase() ||
-      idLower === DEMO_CREDENTIALS.email.toLowerCase()) &&
-    password === DEMO_CREDENTIALS.password
-  );
-}
+export async function loginWithBackend(email, password) {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPass = password || '';
 
-export async function loginWithBackend(identifier, password) {
-  const trimmedId = (identifier || '').trim();
-  const trimmedPass = password || '';
-
-  if (!trimmedId || !trimmedPass) {
-    throw new Error('Please enter both username/email and password.');
+  if (!cleanEmail || !cleanPass) {
+    throw new Error('Please enter both email and password.');
+  }
+  if (!cleanEmail.includes('@')) {
+    throw new Error('Please enter a valid email address.');
   }
 
-  const demoMatch = isDemoMatch(trimmedId, trimmedPass);
-  const backendEmail =
-    trimmedId.toLowerCase() === DEMO_CREDENTIALS.username.toLowerCase()
-      ? DEMO_CREDENTIALS.email
-      : trimmedId.toLowerCase();
-
-  if (!backendEmail.includes('@')) {
-    throw new Error('Please enter a valid email address (or use demo username "admin").');
-  }
-
+  let res;
   try {
-    let res = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
+    res = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: backendEmail, password: trimmedPass }),
+      body: JSON.stringify({ email: cleanEmail, password: cleanPass }),
     });
-
-    // If demo credentials are used on a fresh database, auto-provision the demo account
-    if (!res.ok && res.status === 401 && demoMatch) {
-      const regRes = await fetch(`${API_BASE_URL}/api/v1/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          full_name: DEMO_CREDENTIALS.userProfile.full_name,
-          email: DEMO_CREDENTIALS.email,
-          password: DEMO_CREDENTIALS.password,
-        }),
-      });
-      if (regRes.ok) {
-        const regToken = await regRes.json();
-        const user = await fetchCurrentUser(regToken.access_token);
-        return {
-          authenticated: true,
-          isDemoSession: false,
-          user,
-          token: regToken.access_token,
-          expiresIn: regToken.expires_in,
-          timestamp: new Date().toISOString(),
-        };
-      }
-    }
-
-    if (!res.ok) {
-      if (demoMatch && res.status >= 500) {
-        // Backend running without DB configured yet -> allow demo UI login
-        return {
-          authenticated: true,
-          isDemoSession: true,
-          user: DEMO_CREDENTIALS.userProfile,
-          token: 'demo-jwt-token-bimba-2026',
-          timestamp: new Date().toISOString(),
-        };
-      }
-      const msg = await parseErrorResponse(res, 'Incorrect email or password.');
-      throw new Error(msg);
-    }
-
-    const tokenData = await res.json();
-    const user = await fetchCurrentUser(tokenData.access_token);
-
-    return {
-      authenticated: true,
-      isDemoSession: false,
-      user,
-      token: tokenData.access_token,
-      expiresIn: tokenData.expires_in,
-      timestamp: new Date().toISOString(),
-    };
-  } catch (err) {
-    // If backend is unreachable AND user entered demo credentials, allow local demo login
-    if (demoMatch && !(err instanceof Error && err.message.includes('Incorrect'))) {
-      return {
-        authenticated: true,
-        isDemoSession: true,
-        user: DEMO_CREDENTIALS.userProfile,
-        token: 'demo-jwt-token-bimba-2026',
-        timestamp: new Date().toISOString(),
-      };
-    }
-    if (err instanceof TypeError) {
-      throw new Error(
-        'Cannot reach Bimba AI backend server. Start FastAPI on port 8000 or sign in with demo credentials (admin / Bimba@123).'
-      );
-    }
-    throw err;
+  } catch {
+    throw new Error('Cannot reach Bimba AI backend server. Ensure FastAPI is running on port 8000.');
   }
+
+  if (!res.ok) {
+    if (res.status >= 500) {
+      throw new Error('Backend server or MongoDB connection error. Verify FastAPI and Atlas connection.');
+    }
+    const msg = await parseErrorResponse(res, 'Incorrect email or password.');
+    throw new Error(msg);
+  }
+
+  const tokenData = await res.json();
+  const user = await fetchCurrentUser(tokenData.access_token);
+
+  return {
+    authenticated: true,
+    user,
+    token: tokenData.access_token,
+    expiresIn: tokenData.expires_in,
+    timestamp: new Date().toISOString(),
+  };
 }
 
 export async function registerWithBackend(fullName, email, password) {
@@ -203,6 +117,9 @@ export async function registerWithBackend(fullName, email, password) {
   }
 
   if (!res.ok) {
+    if (res.status >= 500) {
+      throw new Error('Backend server or MongoDB connection error. Verify FastAPI and Atlas connection.');
+    }
     const msg = await parseErrorResponse(res, 'Registration failed. Please verify your details.');
     throw new Error(msg);
   }
@@ -212,7 +129,6 @@ export async function registerWithBackend(fullName, email, password) {
 
   return {
     authenticated: true,
-    isDemoSession: false,
     user,
     token: tokenData.access_token,
     expiresIn: tokenData.expires_in,
@@ -239,7 +155,8 @@ export function getSession() {
     const raw = localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed?.authenticated || !parsed?.token) {
+    if (!parsed?.authenticated || !parsed?.token || parsed.token === 'demo-jwt-token-bimba-2026') {
+      clearSession();
       return null;
     }
     return parsed;

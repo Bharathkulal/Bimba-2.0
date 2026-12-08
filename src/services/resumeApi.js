@@ -4,15 +4,7 @@
  * Authenticated API client for all Resume Management, Builder, Upload/Parse,
  * AI Assistant, Python ATS Analysis, Skill Gap/Job Matching, and PDF Export endpoints.
  */
-import {
-  API_BASE_URL,
-  clearSession,
-  DEMO_CREDENTIALS,
-  getAuthToken,
-  getSession,
-  loginWithBackend,
-  saveSession,
-} from '../config/authConfig';
+import { API_BASE_URL, clearSession, getAuthToken } from '../config/authConfig';
 
 export class ApiError extends Error {
   constructor(message, status, detail = null) {
@@ -22,24 +14,8 @@ export class ApiError extends Error {
   }
 }
 
-async function resolveValidToken() {
-  let token = getAuthToken();
-  if (token === 'demo-jwt-token-bimba-2026') {
-    try {
-      const upgraded = await loginWithBackend(DEMO_CREDENTIALS.username, DEMO_CREDENTIALS.password);
-      if (upgraded?.token && upgraded.token !== 'demo-jwt-token-bimba-2026') {
-        saveSession(upgraded, true);
-        token = upgraded.token;
-      }
-    } catch {
-      // ignore if backend offline
-    }
-  }
-  return token;
-}
-
 async function request(path, options = {}) {
-  const token = await resolveValidToken();
+  const token = getAuthToken();
   if (!token) {
     throw new ApiError('Authentication required. Please sign in to access your resumes.', 401);
   }
@@ -64,10 +40,7 @@ async function request(path, options = {}) {
   }
 
   if (res.status === 401) {
-    const sess = getSession();
-    if (!sess?.isDemoSession) {
-      clearSession();
-    }
+    clearSession();
     throw new ApiError('Your session has expired. Please sign in again.', 401);
   }
 

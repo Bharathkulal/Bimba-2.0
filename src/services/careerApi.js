@@ -3,27 +3,11 @@
  * -------------------------
  * Authenticated API client for Dashboard, AI Career Assistant, Jobs & Internships, and Profile.
  */
-import { API_BASE_URL, clearSession, getAuthToken, getSession, loginWithBackend, saveSession, DEMO_CREDENTIALS } from '../config/authConfig';
+import { API_BASE_URL, clearSession, getAuthToken } from '../config/authConfig';
 import { ApiError } from './resumeApi';
 
-async function resolveValidToken() {
-  let token = getAuthToken();
-  if (token === 'demo-jwt-token-bimba-2026') {
-    try {
-      const upgraded = await loginWithBackend(DEMO_CREDENTIALS.username, DEMO_CREDENTIALS.password);
-      if (upgraded?.token && upgraded.token !== 'demo-jwt-token-bimba-2026') {
-        saveSession(upgraded, true);
-        token = upgraded.token;
-      }
-    } catch {
-      // Backend still offline; keep existing token for error handling below
-    }
-  }
-  return token;
-}
-
 async function careerRequest(path, options = {}) {
-  const token = await resolveValidToken();
+  const token = getAuthToken();
   if (!token) {
     throw new ApiError('Please sign in with a valid account to load your data.', 401);
   }
@@ -48,10 +32,7 @@ async function careerRequest(path, options = {}) {
   }
 
   if (res.status === 401) {
-    const sess = getSession();
-    if (!sess?.isDemoSession) {
-      clearSession();
-    }
+    clearSession();
     throw new ApiError('Your session has expired. Please sign in again.', 401);
   }
 
@@ -161,5 +142,12 @@ export const profileApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
+  },
+};
+
+export const companiesApi = {
+  listCompanies(q = '') {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : '';
+    return careerRequest(`/api/v1/companies/${qs}`);
   },
 };
