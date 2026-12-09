@@ -39,6 +39,8 @@ class UserResponse(BaseModel):
     email: str
     username: Optional[str] = None
     role: str
+    college_id: Optional[str] = None
+    college_name: Optional[str] = None
     is_active: bool
     created_at: str
 

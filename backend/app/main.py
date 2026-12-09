@@ -18,7 +18,8 @@ from app.db import mongodb as mongodb_module
 from app.db.mongodb import connect_to_mongo, close_mongo_connection, get_database
 from app.db.indexes import create_indexes
 from app.api.v1.router import api_router
-from app.api.v1.endpoints.auth import ensure_test_user_account
+from app.api.v1.endpoints.auth import ensure_test_placement_officer_account, ensure_test_user_account
+from app.api.v1.endpoints.placement import router as placement_router
 
 # Configure logging
 logging.basicConfig(
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI):
         if mongodb_module._db is not None:
             await create_indexes(mongodb_module._db)
             await ensure_test_user_account(mongodb_module._db)
+            await ensure_test_placement_officer_account(mongodb_module._db)
     except Exception as exc:
         logger.error("⚠️ Startup database connection warning: %s", exc)
         logger.warning("Backend started with database offline. Please verify MONGODB_URL in backend/.env.")
@@ -145,5 +147,6 @@ async def health_check(db: AsyncIOMotorDatabase = Depends(get_database)):
     }
 
 
-# ── Mount API v1 Routers ──
+# ── Mount API v1 Routers & Direct Placement Portal Router (/api/placement/*) ──
 app.include_router(api_router)
+app.include_router(placement_router, prefix="/api")

@@ -40,7 +40,10 @@ export async function fetchCurrentUser(accessToken) {
     full_name: profile.full_name,
     email: profile.email,
     username: profile.username || '',
+    rawRole: profile.role || 'student',
     role: profile.role === 'student' ? 'Student Candidate' : profile.role,
+    collegeId: profile.college_id || '',
+    collegeName: profile.college_name || '',
     avatar: (profile.full_name || profile.username || profile.email || 'U').charAt(0).toUpperCase(),
   };
 }

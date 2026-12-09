@@ -369,27 +369,46 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
                 </form>
 
                 {mode === 'login' && (
-                  <div className="mt-4 p-3 rounded-xl bg-[#161616] border border-[#D9B43F]/30 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="text-[10px] font-mono uppercase tracking-wider text-[#D9B43F]">
-                        Testing Credentials
+                  <div className="mt-4 p-3 rounded-xl bg-[#161616] border border-[#D9B43F]/30 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-[#D9B43F]">
+                          Testing Credentials
+                        </div>
+                        <div className="font-mono text-[11px] text-[#CFCFCF] truncate mt-0.5">
+                          Student: <strong className="text-white">bca25008</strong> •{' '}
+                          <strong className="text-white">29-05-2007</strong>
+                        </div>
                       </div>
-                      <div className="font-mono text-[11px] text-[#CFCFCF] truncate mt-0.5">
-                        User: <strong className="text-white">bca25008</strong> • Pass:{' '}
-                        <strong className="text-white">29-05-2007</strong>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmail('bca25008');
+                          setPassword('29-05-2007');
+                          setErrorMessage('');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#26231C] hover:bg-[#322C20] border border-[#D9B43F]/45 text-[#D9B43F] font-semibold text-[11px] shrink-0 cursor-pointer"
+                      >
+                        Fill Student
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEmail('bca25008');
-                        setPassword('29-05-2007');
-                        setErrorMessage('');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-[#26231C] hover:bg-[#322C20] border border-[#D9B43F]/45 text-[#D9B43F] font-semibold text-[11px] shrink-0 cursor-pointer"
-                    >
-                      Use Test Login
-                    </button>
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#242424]">
+                      <div className="font-mono text-[11px] text-[#CFCFCF] truncate">
+                        Officer: <strong className="text-white">tpo_bbhegde</strong> •{' '}
+                        <strong className="text-white">Tpo@2026</strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmail('tpo_bbhegde');
+                          setPassword('Tpo@2026');
+                          setErrorMessage('');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-[#1F1A14] hover:bg-[#2E251A] border border-orange-500/45 text-orange-300 font-semibold text-[11px] shrink-0 cursor-pointer"
+                      >
+                        Fill Officer
+                      </button>
+                    </div>
                   </div>
                 )}
 

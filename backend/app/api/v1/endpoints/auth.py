@@ -31,6 +31,13 @@ TEST_ACCOUNT_EMAIL = "bca25008@bimba.test"
 TEST_ACCOUNT_PASSWORD = "29-05-2007"
 TEST_ACCOUNT_FULL_NAME = "BCA25008 Test Student"
 
+TEST_OFFICER_USERNAME = "tpo_bbhegde"
+TEST_OFFICER_EMAIL = "tpo@bbhegde.edu"
+TEST_OFFICER_PASSWORD = "Tpo@2026"
+TEST_OFFICER_FULL_NAME = "Placement Officer"
+TEST_OFFICER_COLLEGE_ID = "bbhegde-kundapura"
+TEST_OFFICER_COLLEGE_NAME = "Dr. B. B. Hegde First Grade College, Kundapura"
+
 
 async def ensure_test_user_account(db: AsyncIOMotorDatabase) -> None:
     """
@@ -72,6 +79,50 @@ async def ensure_test_user_account(db: AsyncIOMotorDatabase) -> None:
             "updated_at": now,
         })
     logger.info("✅ Seeded testing login account: username='%s'", TEST_ACCOUNT_USERNAME)
+
+
+async def ensure_test_placement_officer_account(db: AsyncIOMotorDatabase) -> None:
+    """
+    Idempotently ensure an authorized testing Placement Officer account exists
+    for `Dr. B. B. Hegde First Grade College, Kundapura`, scoped cleanly to `bbhegde-kundapura`.
+    """
+    existing = await db.users.find_one({"username": TEST_OFFICER_USERNAME})
+    if not existing:
+        existing = await db.users.find_one({"email": TEST_OFFICER_EMAIL})
+    if existing:
+        return
+
+    now = datetime.now(timezone.utc)
+    officer_doc = {
+        "full_name": TEST_OFFICER_FULL_NAME,
+        "username": TEST_OFFICER_USERNAME,
+        "email": TEST_OFFICER_EMAIL,
+        "hashed_password": hash_password(TEST_OFFICER_PASSWORD),
+        "role": "placement_officer",
+        "college_id": TEST_OFFICER_COLLEGE_ID,
+        "college_name": TEST_OFFICER_COLLEGE_NAME,
+        "is_active": True,
+        "is_test_account": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await db.users.insert_one(officer_doc)
+    officer_id = str(res.inserted_id)
+
+    if not await db.user_profiles.find_one({"user_id": officer_id}):
+        await db.user_profiles.insert_one({
+            "user_id": officer_id,
+            "designation": "Training & Placement Officer",
+            "college": TEST_OFFICER_COLLEGE_NAME,
+            "college_id": TEST_OFFICER_COLLEGE_ID,
+            "bio": "",
+            "skills": [],
+            "education": [],
+            "experience": [],
+            "created_at": now,
+            "updated_at": now,
+        })
+    logger.info("✅ Seeded testing placement officer account: username='%s'", TEST_OFFICER_USERNAME)
 
 _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 
@@ -126,6 +177,25 @@ async def get_current_user(
     if not user.get("is_active", True):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled.")
     return user
+
+
+async def get_current_placement_officer(
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    """Authorize ONLY users with `placement_officer` role and a bound college."""
+    if current_user.get("role") != "placement_officer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied. Placement Officer role required.",
+        )
+    college_id = str(current_user.get("college_id") or "").strip()
+    college_name = str(current_user.get("college_name") or "").strip()
+    if not college_id and not college_name:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Placement Officer account is not linked to an authorized college.",
+        )
+    return current_user
 
 
 # ── POST /register ─────────────────────────────────────────────────────────────
@@ -205,6 +275,8 @@ async def login(
     identifier = (payload.username or payload.email or "").strip().lower()
     if identifier in (TEST_ACCOUNT_USERNAME, TEST_ACCOUNT_EMAIL):
         await ensure_test_user_account(db)
+    elif identifier in (TEST_OFFICER_USERNAME, TEST_OFFICER_EMAIL):
+        await ensure_test_placement_officer_account(db)
 
     user = await db.users.find_one({"email": identifier})
     if not user:
@@ -243,6 +315,8 @@ async def get_me(current_user: dict = Depends(get_current_user)):
         email=current_user["email"],
         username=current_user.get("username"),
         role=current_user.get("role", "student"),
+        college_id=current_user.get("college_id"),
+        college_name=current_user.get("college_name"),
         is_active=current_user.get("is_active", True),
         created_at=created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at or ""),
     )

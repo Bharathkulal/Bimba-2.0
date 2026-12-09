@@ -22,6 +22,12 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
+          if (id.includes('recharts') || id.includes('d3-')) {
+            return 'recharts-charts';
+          }
+          if (id.includes('react-router')) {
+            return 'react-router';
+          }
           if (id.includes('@tiptap') || id.includes('prosemirror')) {
             return 'tiptap-editor';
           }

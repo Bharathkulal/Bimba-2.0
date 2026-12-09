@@ -125,4 +125,23 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
         name="idx_gendocs_user_resume_created"
     )
 
+    # ── Placement Officer Portal Collections ──────────────────────────
+    await _safe_create_index(db.users, [("role", ASCENDING), ("college_id", ASCENDING)], name="idx_users_role_college")
+    await _safe_create_index(db.user_profiles, [("college_id", ASCENDING), ("program", ASCENDING)], name="idx_profiles_college_program")
+    await _safe_create_index(
+        db.placement_drives,
+        [("college_id", ASCENDING), ("academic_year", ASCENDING), ("drive_date", ASCENDING)],
+        name="idx_drives_college_year_date",
+    )
+    await _safe_create_index(
+        db.placement_offers,
+        [("college_id", ASCENDING), ("academic_year", ASCENDING), ("student_id", ASCENDING)],
+        name="idx_offers_college_year_student",
+    )
+    await _safe_create_index(
+        db.placement_activities,
+        [("college_id", ASCENDING), ("academic_year", ASCENDING), ("created_at", DESCENDING)],
+        name="idx_activities_college_year_created",
+    )
+
     logger.info("✅ All database indexes created successfully.")
