@@ -23,6 +23,8 @@ const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 
 const PlacementLayout = lazy(() => import('./layouts/PlacementLayout'));
 const PlacementDashboardPage = lazy(() => import('./pages/placement/PlacementDashboardPage'));
+const PlacementStudentsPage = lazy(() => import('./pages/placement/PlacementStudentsPage'));
+const PlacementStudentDetailPage = lazy(() => import('./pages/placement/PlacementStudentDetailPage'));
 const PlacementProfilePage = lazy(() => import('./pages/placement/PlacementProfilePage'));
 const PlacementSettingsPage = lazy(() => import('./pages/placement/PlacementSettingsPage'));
 const PlacementComingSoonPage = lazy(() => import('./pages/placement/PlacementComingSoonPage'));
@@ -257,7 +259,8 @@ function AppRoutesShell() {
             <Route path="profile" element={<PlacementProfilePage />} />
             <Route path="settings" element={<PlacementSettingsPage />} />
 
-            <Route path="students" element={<PlacementComingSoonPage title="All Students" />} />
+            <Route path="students" element={<PlacementStudentsPage />} />
+            <Route path="students/:studentId" element={<PlacementStudentDetailPage />} />
             <Route path="eligibility" element={<PlacementComingSoonPage title="Eligibility" />} />
             <Route path="companies" element={<PlacementComingSoonPage title="Companies" />} />
             <Route path="drives" element={<PlacementComingSoonPage title="Placement Drives" />} />

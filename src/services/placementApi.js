@@ -80,4 +80,122 @@ export const placementApi = {
       body: JSON.stringify(payload),
     });
   },
+
+  getStudents(params = {}) {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '' && value !== false) {
+        qs.set(key, String(value));
+      }
+    });
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return placementRequest(`/api/placement/students${suffix}`);
+  },
+
+  getStudentProfile(studentId) {
+    return placementRequest(`/api/placement/students/${encodeURIComponent(studentId)}`);
+  },
+
+  createStudent(payload) {
+    return placementRequest('/api/placement/students', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateStudent(studentId, payload) {
+    return placementRequest(`/api/placement/students/${encodeURIComponent(studentId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  toggleStudentStatus(studentId, isActive) {
+    return placementRequest(`/api/placement/students/${encodeURIComponent(studentId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: Boolean(isActive) }),
+    });
+  },
+
+  updateStudentPlacementStatus(studentId, payload) {
+    return placementRequest(
+      `/api/placement/students/${encodeURIComponent(studentId)}/placement-status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  updateEligibilityConfig(payload) {
+    return placementRequest('/api/placement/students/eligibility-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async importStudents(file) {
+    const token = getAuthToken();
+    if (!token) {
+      throw new ApiError('Please sign in to access the Placement Officer Portal.', 401);
+    }
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`${API_BASE_URL}/api/placement/students/import`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: formData,
+    });
+    if (res.status === 401) {
+      clearSession();
+      throw new ApiError('Your session has expired. Please sign in again.', 401);
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new ApiError(data?.detail || `Import failed (${res.status})`, res.status);
+    }
+    return data;
+  },
+
+  async exportStudents(params = {}, format = 'csv', template = false) {
+    const token = getAuthToken();
+    if (!token) {
+      throw new ApiError('Please sign in to access the Placement Officer Portal.', 401);
+    }
+    const qs = new URLSearchParams();
+    qs.set('format', format);
+    if (template) {
+      qs.set('template', 'true');
+    } else {
+      Object.entries(params).forEach(([key, value]) => {
+        if (value !== undefined && value !== null && value !== '' && value !== false) {
+          qs.set(key, String(value));
+        }
+      });
+    }
+    const res = await fetch(`${API_BASE_URL}/api/placement/students/export?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401) {
+      clearSession();
+      throw new ApiError('Your session has expired. Please sign in again.', 401);
+    }
+    if (!res.ok) {
+      throw new ApiError(`Export failed (${res.status})`, res.status);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename =
+      match?.[1] ||
+      (template ? `student_import_template.${format}` : `bimba_college_students.${format}`);
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  },
 };

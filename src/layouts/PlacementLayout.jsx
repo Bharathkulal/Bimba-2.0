@@ -31,7 +31,7 @@ const NAV_SECTIONS = [
   {
     heading: 'STUDENTS',
     items: [
-      { label: 'All Students', to: '/placement/students', icon: Users, live: false },
+      { label: 'All Students', to: '/placement/students', icon: Users, live: true },
       { label: 'Eligibility', to: '/placement/eligibility', icon: CheckSquare, live: false },
     ],
   },

@@ -263,3 +263,231 @@ async def test_placement_dashboard_real_aggregation_and_college_isolation(placem
     )
     assert set_upd.status_code == 200
     assert set_upd.json()["min_eligible_cgpa"] == 6.5
+
+
+@pytest.mark.asyncio
+async def test_placement_student_management_full_lifecycle(placement_env):
+    import io
+    import openpyxl
+
+    client, db = placement_env
+    now = datetime.now(timezone.utc)
+
+    # 1. Placement Officer A login
+    login_a = await client.post("/api/v1/auth/login", json={"username": "tpo_bbhegde", "password": "Tpo@2026"})
+    assert login_a.status_code == 200
+    headers_a = {"Authorization": f"Bearer {login_a.json()['access_token']}"}
+
+    # Seed Officer B (different college) to verify cross-college access block
+    await db.users.insert_one({
+        "full_name": "Other TPO",
+        "email": "other@inst.edu",
+        "hashed_password": hash_password("OtherPass123!"),
+        "role": "placement_officer",
+        "college_id": "other-inst",
+        "college_name": "Other Inst",
+        "is_active": True,
+        "created_at": now,
+        "updated_at": now,
+    })
+    login_b = await client.post("/api/v1/auth/login", json={"email": "other@inst.edu", "password": "OtherPass123!"})
+    headers_b = {"Authorization": f"Bearer {login_b.json()['access_token']}"}
+
+    # 2. Configure eligibility criteria (min CGPA = 7.0, max backlogs = 0)
+    cfg = await client.put(
+        "/api/placement/students/eligibility-config",
+        headers=headers_a,
+        json={"min_eligible_cgpa": 7.0, "max_allowed_backlogs": 0},
+    )
+    assert cfg.status_code == 200, cfg.text
+    assert cfg.json()["min_eligible_cgpa"] == 7.0
+    assert cfg.json()["max_backlogs"] == 0
+
+    # 3. Create student 1 (eligible, with resume, ATS score & application seeded)
+    c1 = await client.post(
+        "/api/placement/students",
+        headers=headers_a,
+        json={
+            "full_name": "Asha Shetty",
+            "email": "asha@bbhegde.edu",
+            "usn": "4BB23BCA01",
+            "department": "BCA",
+            "semester": "6",
+            "cgpa": 8.75,
+            "backlogs": 0,
+            "phone": "+91-9900112233",
+            "graduation_year": "2026",
+            "skills": ["Python", "FastAPI", "React"],
+        },
+    )
+    assert c1.status_code == 201, c1.text
+    s1_id = c1.json()["id"]
+    assert c1.json()["eligible"] is True
+    assert c1.json()["usn"] == "4BB23BCA01"
+
+    # Duplicate email/USN must be rejected with 409
+    dup = await client.post(
+        "/api/placement/students",
+        headers=headers_a,
+        json={
+            "full_name": "Duplicate Asha",
+            "email": "asha@bbhegde.edu",
+            "usn": "4BB23BCA99",
+            "department": "BCA",
+        },
+    )
+    assert dup.status_code == 409
+
+    # Attach real resume, ATS & application for s1
+    await db.resumes.insert_one({
+        "user_id": s1_id,
+        "title": "Asha Fullstack Resume",
+        "source_type": "uploaded",
+        "is_default": True,
+        "page_count": 2,
+        "total_words": 420,
+        "latest_ats_score": 84,
+        "phase2_approved": True,
+        "original_resume": {"filename": "asha_cv.pdf", "cloudinary_url": "https://res.cloudinary.com/demo/asha_cv.pdf"},
+        "edited_resume": {
+            "education": [{"institution": "Dr. B. B. Hegde College", "degree": "BCA", "gpa": "8.75"}],
+            "projects": [{"name": "AI Placement Hub", "tech_stack": ["FastAPI", "MongoDB"]}],
+            "certifications": [{"name": "NPTEL Python", "issuer": "IIT Madras"}],
+            "technical_skills": {"all_skills": ["MongoDB", "Docker"], "soft_skills": ["Leadership"]},
+        },
+        "created_at": now,
+        "updated_at": now,
+    })
+    await db.applications.insert_one({
+        "user_id": s1_id,
+        "job_title": "Backend Engineer",
+        "company": "InfoSys",
+        "status": "shortlisted",
+        "applied_at": now,
+    })
+
+    # 4. Create student 2 (ineligible due to backlog & lower CGPA)
+    c2 = await client.post(
+        "/api/placement/students",
+        headers=headers_a,
+        json={
+            "full_name": "Rohan Naik",
+            "email": "rohan@bbhegde.edu",
+            "usn": "4BB23CS02",
+            "department": "CS",
+            "semester": "4",
+            "cgpa": 6.2,
+            "backlogs": 1,
+        },
+    )
+    assert c2.status_code == 201
+    s2_id = c2.json()["id"]
+    assert c2.json()["eligible"] is False
+
+    # 5. CSV + Excel (.xlsx) batch import (1 new valid, 1 duplicate email skipped)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["full_name", "email", "usn", "department", "semester", "cgpa", "backlogs"])
+    ws.append(["Meera Rao", "meera@bbhegde.edu", "4BB23BCA03", "BCA", "6", 7.8, 0])
+    ws.append(["Duplicate Asha", "asha@bbhegde.edu", "4BB23BCA01", "BCA", "6", 8.5, 0])
+    xlsx_buf = io.BytesIO()
+    wb.save(xlsx_buf)
+
+    imp = await client.post(
+        "/api/placement/students/import",
+        headers=headers_a,
+        files={
+            "file": (
+                "students.xlsx",
+                xlsx_buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert imp.status_code == 200, imp.text
+    imp_data = imp.json()
+    assert imp_data["imported_count"] == 1
+    assert imp_data["skipped_duplicate_count"] == 1
+
+    # 6. Directory listing, search, company eligibility filtering, sorting, analytics
+    lst = await client.get(
+        "/api/placement/students?sort_by=cgpa&sort_order=desc",
+        headers=headers_a,
+    )
+    assert lst.status_code == 200, lst.text
+    body = lst.json()
+    assert body["total"] == 3
+    assert body["analytics"]["total_students"] == 3
+    assert body["analytics"]["eligible_students"] == 2
+    assert body["analytics"]["ineligible_students"] == 1
+    assert body["analytics"]["without_resumes"] == 2
+    assert body["items"][0]["full_name"] == "Asha Shetty"
+
+    # Company-specific criteria filter (min CGPA 8.0, BCA only, require resume)
+    comp_flt = await client.get(
+        "/api/placement/students?criteria_min_cgpa=8.0&allowed_departments=BCA&require_resume=true&eligibility=eligible",
+        headers=headers_a,
+    )
+    assert comp_flt.status_code == 200
+    assert comp_flt.json()["total"] == 1
+    assert comp_flt.json()["items"][0]["usn"] == "4BB23BCA01"
+
+    # 7. Complete profile inspection (resume, ATS score, skills, projects, applied jobs)
+    prof = await client.get(f"/api/placement/students/{s1_id}", headers=headers_a)
+    assert prof.status_code == 200, prof.text
+    pdata = prof.json()
+    assert pdata["latest_ats_score"] == 84
+    assert len(pdata["resumes"]) == 1
+    assert len(pdata["projects"]) == 1
+    assert len(pdata["certifications"]) == 1
+    assert len(pdata["applied_jobs"]) == 1
+    assert "MongoDB" in pdata["technical_skills"]
+    assert "Leadership" in pdata["soft_skills"]
+
+    # Cross-college officer must get 403
+    cross = await client.get(f"/api/placement/students/{s1_id}", headers=headers_b)
+    assert cross.status_code == 403
+
+    # 8. Edit student, update placement status -> Placed, toggle inactive/active
+    upd = await client.put(
+        f"/api/placement/students/{s2_id}",
+        headers=headers_a,
+        json={"cgpa": 7.4, "backlogs": 0},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["eligible"] is True
+
+    pstat = await client.patch(
+        f"/api/placement/students/{s1_id}/placement-status",
+        headers=headers_a,
+        json={"placement_status": "Placed", "company_name": "InfoSys", "notes": "Offer accepted"},
+    )
+    assert pstat.status_code == 200
+    assert pstat.json()["placement_status"] == "Placed"
+
+    deact = await client.patch(
+        f"/api/placement/students/{s2_id}/status",
+        headers=headers_a,
+        json={"is_active": False},
+    )
+    assert deact.status_code == 200
+    assert deact.json()["is_active"] is False
+    assert deact.json()["eligible"] is False
+
+    # 9. Export CSV & Excel
+    exp_csv = await client.get("/api/placement/students/export?format=csv", headers=headers_a)
+    assert exp_csv.status_code == 200
+    assert "4BB23BCA01" in exp_csv.text
+
+    exp_xlsx = await client.get("/api/placement/students/export?format=xlsx", headers=headers_a)
+    assert exp_xlsx.status_code == 200
+    wb_out = openpyxl.load_workbook(io.BytesIO(exp_xlsx.content))
+    assert wb_out.active.max_row == 4  # header + 3 students
+
+    # 10. Student role remains strictly blocked (403)
+    reg_stu = await client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "Blocked Stu", "email": "blk@college.edu", "password": "StrongPassword123!"},
+    )
+    blk_hdr = {"Authorization": f"Bearer {reg_stu.json()['access_token']}"}
+    assert (await client.get("/api/placement/students", headers=blk_hdr)).status_code == 403
