@@ -285,3 +285,40 @@ async def test_phase1_doc_ole2_and_validation_limits(phase1_env):
         files={"file": ("resume.pdf", _make_multipage_pdf(1), "image/png")},
     )
     assert wrong_mime.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_drop_legacy_non_sparse_id_index():
+    """Verify startup index migration drops legacy non-sparse id_1 unique indexes safely."""
+    from app.db.indexes import _drop_legacy_non_sparse_id_index
+
+    class _FakeCollection:
+        def __init__(self, indexes):
+            self.name = "resumes"
+            self._indexes = indexes
+            self.dropped = []
+
+        async def index_information(self):
+            return self._indexes
+
+        async def drop_index(self, name: str):
+            self.dropped.append(name)
+
+    legacy_coll = _FakeCollection(
+        {
+            "_id_": {"v": 2, "key": [("_id", 1)]},
+            "id_1": {"v": 2, "key": [("id", 1)], "unique": True},
+        }
+    )
+    await _drop_legacy_non_sparse_id_index(legacy_coll)
+    assert legacy_coll.dropped == ["id_1"]
+
+    sparse_coll = _FakeCollection(
+        {
+            "_id_": {"v": 2, "key": [("_id", 1)]},
+            "id_1": {"v": 2, "key": [("id", 1)], "unique": True, "sparse": True},
+        }
+    )
+    await _drop_legacy_non_sparse_id_index(sparse_coll)
+    assert sparse_coll.dropped == []
+

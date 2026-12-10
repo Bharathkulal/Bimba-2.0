@@ -24,10 +24,50 @@ async def _safe_create_index(collection, keys, **kwargs):
             raise
 
 
+async def _drop_legacy_non_sparse_id_index(collection) -> None:
+    """
+    Drop legacy non-sparse unique `id_1` indexes from Bimba 1.0 collections
+    that collide on `{ id: null }` when Bimba 2.0 inserts ObjectId-keyed documents.
+    """
+    if not hasattr(collection, "index_information"):
+        return
+    try:
+        info = await collection.index_information()
+    except Exception as exc:
+        logger.debug("Could not inspect indexes on %s: %s", collection.name, exc)
+        return
+
+    id_idx = info.get("id_1")
+    if (
+        isinstance(id_idx, dict)
+        and id_idx.get("unique")
+        and id_idx.get("key") == [("id", 1)]
+        and not id_idx.get("sparse")
+        and not id_idx.get("partialFilterExpression")
+    ):
+        logger.warning(
+            "Dropping legacy non-sparse unique index 'id_1' on %s to prevent {id: null} DuplicateKeyError.",
+            collection.name,
+        )
+        await collection.drop_index("id_1")
+
+
 async def create_indexes(db: AsyncIOMotorDatabase) -> None:
     """Create all collection indexes. Called from FastAPI lifespan."""
 
     logger.info("📑 Creating database indexes...")
+
+    for legacy_coll in (
+        db.resumes,
+        db.users,
+        db.user_profiles,
+        db.ats_analysis,
+        db.skill_gaps,
+        db.applications,
+        db.saved_jobs,
+        db.generated_documents,
+    ):
+        await _drop_legacy_non_sparse_id_index(legacy_coll)
 
     # ── users ────────────────────────────────────────────────────────
     await _safe_create_index(db.users, [("email", ASCENDING)], unique=True, name="idx_users_email_unique")

@@ -36,6 +36,7 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.api.v1.endpoints.auth import get_current_user
 from app.db.mongodb import get_database
@@ -239,6 +240,33 @@ async def _get_owned_resume_doc(
     return doc
 
 
+async def _insert_resume_document(
+    db: AsyncIOMotorDatabase, doc: dict, context_label: str
+) -> str:
+    """Insert a resume document with explicit MongoDB duplicate/write error logging."""
+    try:
+        result = await db.resumes.insert_one(doc)
+        return str(result.inserted_id)
+    except DuplicateKeyError as exc:
+        logger.exception("MongoDB DuplicateKeyError while saving resume (%s): %s", context_label, exc)
+        errmsg = str(exc)
+        if "content_hash" in errmsg:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Duplicate resume detected: this document is already saved in your account.",
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Database unique index conflict while saving resume ({context_label}). Check MongoDB index configuration.",
+        ) from exc
+    except PyMongoError as exc:
+        logger.exception("MongoDB write error while saving resume (%s): %s", context_label, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to persist resume to MongoDB ({context_label}). Please retry.",
+        ) from exc
+
+
 # ── GET / (list) ───────────────────────────────────────────────────────────────
 
 @router.get("/", response_model=List[ResumeResponse])
@@ -324,8 +352,7 @@ async def create_resume(
         "created_at": now,
         "updated_at": now,
     }
-    result = await db.resumes.insert_one(doc)
-    resume_id = str(result.inserted_id)
+    resume_id = await _insert_resume_document(db, doc, "create_resume")
 
     # Run real ATS, Skill Gap & Job Matching pipeline
     await execute_post_storage_pipeline(
@@ -540,8 +567,7 @@ async def confirm_phase1_extracted_resume(
         "updated_at": now,
     }
 
-    result = await db.resumes.insert_one(doc)
-    resume_id = str(result.inserted_id)
+    resume_id = await _insert_resume_document(db, doc, "phase1_extract_confirm")
     saved_doc = await _get_owned_resume_doc(db, resume_id, user_id)
     logger.info("Phase 1 stored extracted resume %s (%d pages) for user %s", resume_id, payload.page_count, user_id)
     return _doc_to_response(saved_doc)
@@ -676,8 +702,7 @@ async def confirm_uploaded_resume(
         "updated_at": now,
     }
 
-    result = await db.resumes.insert_one(doc)
-    resume_id = str(result.inserted_id)
+    resume_id = await _insert_resume_document(db, doc, "upload_confirm")
 
     if payload.run_ats_and_matching:
         await execute_post_storage_pipeline(
@@ -825,8 +850,8 @@ async def duplicate_resume(
         "created_at": now,
         "updated_at": now,
     }
-    res = await db.resumes.insert_one(doc)
-    saved = await _get_owned_resume_doc(db, str(res.inserted_id), user_id)
+    new_id = await _insert_resume_document(db, doc, "duplicate_resume")
+    saved = await _get_owned_resume_doc(db, new_id, user_id)
     return _doc_to_response(saved)
 
 
