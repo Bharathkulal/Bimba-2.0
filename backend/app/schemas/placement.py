@@ -6,7 +6,7 @@ Pydantic schemas for the Placement Officer Portal (`/api/placement/*`).
 from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional, Tuple
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 PLACEMENT_STATUS_VALUES: Tuple[str, ...] = (
     "Not Registered",
@@ -30,6 +30,24 @@ PlacementStatusLiteral = Literal[
     "Selected",
     "Rejected",
     "Placed",
+]
+
+COMPANY_COLLABORATION_STATUSES: Tuple[str, ...] = (
+    "Prospect",
+    "Contacted",
+    "Interested",
+    "Partnership Active",
+    "Recruitment Ongoing",
+    "Inactive",
+)
+
+CompanyCollaborationStatusLiteral = Literal[
+    "Prospect",
+    "Contacted",
+    "Interested",
+    "Partnership Active",
+    "Recruitment Ongoing",
+    "Inactive",
 ]
 
 
@@ -323,3 +341,217 @@ class StudentImportResult(BaseModel):
     error_count: int = 0
     errors: List[StudentImportRowError] = Field(default_factory=list)
     imported_students: List[StudentDirectoryItem] = Field(default_factory=list)
+
+
+# ── Placement Company Management Schemas ─────────────────────────────────────
+
+
+class CompanyCommunicationLog(BaseModel):
+    id: str
+    log_type: str = "discussion"  # meeting | call | email | discussion | agreement
+    summary: str
+    discussed_by: str = ""
+    meeting_date: str = ""
+    follow_up_date: str = ""
+    created_at: str = ""
+
+
+class CompanyDriveRecord(BaseModel):
+    id: str
+    company_id: str = ""
+    company_name: str
+    job_role: str
+    title: str = ""
+    drive_date: str = ""
+    registration_deadline: str = ""
+    vacancies: int = 0
+    applicants_count: int = 0
+    shortlisted_count: int = 0
+    selected_count: int = 0
+    hired_count: int = 0
+    salary_package: str = ""
+    min_cgpa: Optional[float] = None
+    max_backlogs: Optional[int] = None
+    branches_eligible: List[str] = Field(default_factory=list)
+    status: str = "upcoming"
+    academic_year: str = ""
+
+
+class CompanyJobListingSummary(BaseModel):
+    id: str
+    title: str
+    job_type: str = "Full-Time"
+    work_mode: str = "On-site"
+    location: str = ""
+    salary: str = ""
+    skills_required: List[str] = Field(default_factory=list)
+    vacancies: Optional[int] = None
+    applicants_count: int = 0
+    is_active: bool = True
+    posted_at: str = ""
+
+
+class CompanyStudentPipelineItem(BaseModel):
+    student_id: str
+    full_name: str
+    usn: str = ""
+    department: str = ""
+    email: str = ""
+    role: str = ""
+    stage: str = "Applied"  # Applied | Shortlisted | Selected | Hired | Rejected
+    package_lpa: Optional[str] = None
+    record_date: str = ""
+
+
+class CompanyAnalyticsSummary(BaseModel):
+    total_companies: int = 0
+    active_partner_companies: int = 0
+    companies_contacted: int = 0
+    companies_offering_internships: int = 0
+    companies_offering_fulltime: int = 0
+    total_recruitment_drives: int = 0
+    total_students_hired: int = 0
+    archived_companies: int = 0
+    top_recruiting_companies: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class CompanyDirectoryItem(BaseModel):
+    id: str
+    college_id: str
+    name: str
+    logo_url: str = ""
+    industry: str = ""
+    website: str = ""
+    description: str = ""
+    location: str = ""
+    company_size: str = ""
+    hr_name: str = ""
+    hr_email: str = ""
+    hr_phone: str = ""
+    linkedin_url: str = ""
+    collaboration_status: str = "Prospect"
+    is_archived: bool = False
+    follow_up_date: str = ""
+    partnership_agreement: str = ""
+    notes: str = ""
+    jobs_count: int = 0
+    internships_count: int = 0
+    total_openings_count: int = 0
+    drives_count: int = 0
+    students_hired: int = 0
+    applicants_count: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class CompanyDirectoryResponse(BaseModel):
+    items: List[CompanyDirectoryItem] = Field(default_factory=list)
+    total: int = 0
+    page: int = 1
+    page_size: int = 12
+    total_pages: int = 1
+    analytics: CompanyAnalyticsSummary = Field(default_factory=CompanyAnalyticsSummary)
+    industries: List[str] = Field(default_factory=list)
+    locations: List[str] = Field(default_factory=list)
+
+
+class CompanyCompleteProfileResponse(CompanyDirectoryItem):
+    communication_logs: List[CompanyCommunicationLog] = Field(default_factory=list)
+    recruitment_drives: List[CompanyDriveRecord] = Field(default_factory=list)
+    jobs_and_internships: List[CompanyJobListingSummary] = Field(default_factory=list)
+    placement_activities: List[PlacementActivityItem] = Field(default_factory=list)
+    applicants: List[CompanyStudentPipelineItem] = Field(default_factory=list)
+    shortlisted_students: List[CompanyStudentPipelineItem] = Field(default_factory=list)
+    selected_students: List[CompanyStudentPipelineItem] = Field(default_factory=list)
+    hiring_history: List[CompanyStudentPipelineItem] = Field(default_factory=list)
+
+
+class CompanyCreatePayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=150)
+    logo_url: str = Field(default="", max_length=600)
+    industry: str = Field(default="", max_length=120)
+    website: str = Field(default="", max_length=300)
+    description: str = Field(default="", max_length=3000)
+    location: str = Field(default="", max_length=150)
+    company_size: str = Field(default="", max_length=60)
+    hr_name: str = Field(default="", max_length=120)
+    hr_email: Optional[EmailStr] = None
+    hr_phone: str = Field(default="", max_length=40)
+    linkedin_url: str = Field(default="", max_length=400)
+    collaboration_status: CompanyCollaborationStatusLiteral = "Prospect"
+    follow_up_date: str = Field(default="", max_length=40)
+    partnership_agreement: str = Field(default="", max_length=1000)
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("hr_email", mode="before")
+    @classmethod
+    def _empty_hr_email_to_none(cls, v: Any) -> Any:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
+
+
+class CompanyUpdatePayload(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=150)
+    logo_url: Optional[str] = Field(default=None, max_length=600)
+    industry: Optional[str] = Field(default=None, max_length=120)
+    website: Optional[str] = Field(default=None, max_length=300)
+    description: Optional[str] = Field(default=None, max_length=3000)
+    location: Optional[str] = Field(default=None, max_length=150)
+    company_size: Optional[str] = Field(default=None, max_length=60)
+    hr_name: Optional[str] = Field(default=None, max_length=120)
+    hr_email: Optional[EmailStr] = None
+    hr_phone: Optional[str] = Field(default=None, max_length=40)
+    linkedin_url: Optional[str] = Field(default=None, max_length=400)
+    collaboration_status: Optional[CompanyCollaborationStatusLiteral] = None
+    follow_up_date: Optional[str] = Field(default=None, max_length=40)
+    partnership_agreement: Optional[str] = Field(default=None, max_length=1000)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+    @field_validator("hr_email", mode="before")
+    @classmethod
+    def _empty_hr_email_to_none(cls, v: Any) -> Any:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
+
+
+class CompanyStatusUpdatePayload(BaseModel):
+    collaboration_status: CompanyCollaborationStatusLiteral
+    notes: str = Field(default="", max_length=500)
+
+
+class CompanyArchivePayload(BaseModel):
+    is_archived: bool
+
+
+class CompanyCommunicationPayload(BaseModel):
+    log_type: Literal["meeting", "call", "email", "discussion", "agreement"] = "discussion"
+    summary: str = Field(..., min_length=2, max_length=1500)
+    meeting_date: str = Field(default="", max_length=40)
+    follow_up_date: str = Field(default="", max_length=40)
+    partnership_agreement: Optional[str] = Field(default=None, max_length=1000)
+
+
+class CompanyDriveCreatePayload(BaseModel):
+    job_role: str = Field(..., min_length=2, max_length=150)
+    drive_date: str = Field(..., min_length=4, max_length=40)
+    registration_deadline: str = Field(default="", max_length=40)
+    vacancies: int = Field(default=1, ge=0, le=5000)
+    salary_package: str = Field(default="", max_length=80)
+    min_cgpa: Optional[float] = Field(default=None, ge=0.0, le=10.0)
+    max_backlogs: Optional[int] = Field(default=None, ge=0, le=50)
+    branches_eligible: List[str] = Field(default_factory=list)
+    status: Literal["upcoming", "ongoing", "completed", "cancelled"] = "upcoming"
+    academic_year: str = Field(default="", max_length=20)
+
+
+class CompanyJobCreatePayload(BaseModel):
+    title: str = Field(..., min_length=2, max_length=160)
+    job_type: Literal["Full-Time", "Internship", "Part-Time"] = "Full-Time"
+    work_mode: Literal["On-site", "Hybrid", "Remote"] = "On-site"
+    location: str = Field(default="", max_length=150)
+    salary: str = Field(default="", max_length=100)
+    description: str = Field(default="", max_length=4000)
+    skills_required: List[str] = Field(default_factory=list)
+    vacancies: int = Field(default=1, ge=1, le=5000)

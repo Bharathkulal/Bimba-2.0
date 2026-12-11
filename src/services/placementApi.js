@@ -198,4 +198,132 @@ export const placementApi = {
     a.remove();
     window.URL.revokeObjectURL(url);
   },
+
+  // ── Company Management APIs ────────────────────────────────────────────────
+
+  getCompanies(params = {}) {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '' && value !== false) {
+        qs.set(key, String(value));
+      }
+    });
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return placementRequest(`/api/placement/companies${suffix}`);
+  },
+
+  getCompanyProfile(companyId) {
+    return placementRequest(`/api/placement/companies/${encodeURIComponent(companyId)}`);
+  },
+
+  createCompany(payload) {
+    return placementRequest('/api/placement/companies', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateCompany(companyId, payload) {
+    return placementRequest(`/api/placement/companies/${encodeURIComponent(companyId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateCompanyStatus(companyId, payload) {
+    return placementRequest(`/api/placement/companies/${encodeURIComponent(companyId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  archiveCompany(companyId, isArchived) {
+    return placementRequest(`/api/placement/companies/${encodeURIComponent(companyId)}/archive`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_archived: Boolean(isArchived) }),
+    });
+  },
+
+  addCompanyCommunication(companyId, payload) {
+    return placementRequest(
+      `/api/placement/companies/${encodeURIComponent(companyId)}/communications`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  createCompanyDrive(companyId, payload) {
+    return placementRequest(`/api/placement/companies/${encodeURIComponent(companyId)}/drives`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  createCompanyJob(companyId, payload) {
+    return placementRequest(`/api/placement/companies/${encodeURIComponent(companyId)}/jobs`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async uploadCompanyLogo(file) {
+    const token = getAuthToken();
+    if (!token) {
+      throw new ApiError('Please sign in to access the Placement Officer Portal.', 401);
+    }
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`${API_BASE_URL}/api/placement/companies/upload-logo`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: formData,
+    });
+    if (res.status === 401) {
+      clearSession();
+      throw new ApiError('Your session has expired. Please sign in again.', 401);
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new ApiError(data?.detail || `Logo upload failed (${res.status})`, res.status);
+    }
+    return data;
+  },
+
+  async exportCompanies(params = {}, format = 'csv') {
+    const token = getAuthToken();
+    if (!token) {
+      throw new ApiError('Please sign in to access the Placement Officer Portal.', 401);
+    }
+    const qs = new URLSearchParams();
+    qs.set('format', format);
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '' && value !== false) {
+        qs.set(key, String(value));
+      }
+    });
+    const res = await fetch(`${API_BASE_URL}/api/placement/companies/export?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401) {
+      clearSession();
+      throw new ApiError('Your session has expired. Please sign in again.', 401);
+    }
+    if (!res.ok) {
+      throw new ApiError(`Export failed (${res.status})`, res.status);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match?.[1] || `bimba_college_companies.${format}`;
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  },
 };

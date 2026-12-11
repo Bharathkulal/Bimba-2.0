@@ -25,6 +25,8 @@ const PlacementLayout = lazy(() => import('./layouts/PlacementLayout'));
 const PlacementDashboardPage = lazy(() => import('./pages/placement/PlacementDashboardPage'));
 const PlacementStudentsPage = lazy(() => import('./pages/placement/PlacementStudentsPage'));
 const PlacementStudentDetailPage = lazy(() => import('./pages/placement/PlacementStudentDetailPage'));
+const PlacementCompaniesPage = lazy(() => import('./pages/placement/PlacementCompaniesPage'));
+const PlacementCompanyDetailPage = lazy(() => import('./pages/placement/PlacementCompanyDetailPage'));
 const PlacementProfilePage = lazy(() => import('./pages/placement/PlacementProfilePage'));
 const PlacementSettingsPage = lazy(() => import('./pages/placement/PlacementSettingsPage'));
 const PlacementComingSoonPage = lazy(() => import('./pages/placement/PlacementComingSoonPage'));
@@ -262,7 +264,8 @@ function AppRoutesShell() {
             <Route path="students" element={<PlacementStudentsPage />} />
             <Route path="students/:studentId" element={<PlacementStudentDetailPage />} />
             <Route path="eligibility" element={<PlacementComingSoonPage title="Eligibility" />} />
-            <Route path="companies" element={<PlacementComingSoonPage title="Companies" />} />
+            <Route path="companies" element={<PlacementCompaniesPage />} />
+            <Route path="companies/:companyId" element={<PlacementCompanyDetailPage />} />
             <Route path="drives" element={<PlacementComingSoonPage title="Placement Drives" />} />
             <Route path="applications" element={<PlacementComingSoonPage title="Applications" />} />
             <Route path="shortlisting" element={<PlacementComingSoonPage title="Shortlisting" />} />

@@ -14,10 +14,11 @@ from __future__ import annotations
 import logging
 import math
 import re
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from bson import ObjectId
+from bson import Binary, ObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -25,6 +26,20 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.api.v1.endpoints.auth import get_current_placement_officer
 from app.db.mongodb import get_database
 from app.schemas.placement import (
+    COMPANY_COLLABORATION_STATUSES,
+    CompanyArchivePayload,
+    CompanyCommunicationLog,
+    CompanyCommunicationPayload,
+    CompanyCompleteProfileResponse,
+    CompanyCreatePayload,
+    CompanyDirectoryItem,
+    CompanyDirectoryResponse,
+    CompanyDriveCreatePayload,
+    CompanyDriveRecord,
+    CompanyJobCreatePayload,
+    CompanyJobListingSummary,
+    CompanyStatusUpdatePayload,
+    CompanyUpdatePayload,
     DepartmentStatistic,
     PlacementActivityItem,
     PlacementDashboardResponse,
@@ -45,6 +60,14 @@ from app.schemas.placement import (
     StudentUpdatePayload,
     UpcomingDriveItem,
 )
+from app.services.placement_companies_service import (
+    build_complete_company_profile,
+    export_companies_bytes,
+    load_college_companies_dataset,
+    normalize_http_url,
+    normalize_logo_src,
+    validate_company_logo_image,
+)
 from app.services.placement_students_service import (
     PLACED_RANK,
     build_complete_student_profile,
@@ -55,9 +78,28 @@ from app.services.placement_students_service import (
     normalize_placement_status,
     parse_tabular_student_upload,
 )
+from app.services.storage_service import upload_company_logo_asset
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/placement", tags=["Placement Officer Portal"])
+
+
+def _iso_str(val: Any) -> str:
+    if isinstance(val, datetime):
+        return val.isoformat()
+    if val is not None and hasattr(val, "isoformat"):
+        return str(val.isoformat())
+    return str(val or "")
+
+
+def _setting_min_cgpa(settings_doc: dict) -> float:
+    raw = settings_doc.get("min_eligible_cgpa")
+    return float(raw) if raw is not None else 6.0
+
+
+def _setting_max_backlogs(settings_doc: dict) -> Optional[int]:
+    raw = settings_doc.get("max_backlogs")
+    return int(raw) if raw is not None else None
 
 
 def _normalize_college_slug(name_or_id: str) -> str:
@@ -305,7 +347,7 @@ async def get_placement_dashboard(
     fallback_year = _default_academic_year()
     configured_default_year = str(settings_doc.get("default_academic_year") or fallback_year).strip()
     target_year = (academic_year or configured_default_year).strip()
-    min_cgpa = float(settings_doc.get("min_eligible_cgpa") if settings_doc.get("min_eligible_cgpa") is not None else 6.0)
+    min_cgpa = _setting_min_cgpa(settings_doc)
 
     metrics = await _compute_year_metrics(
         db=db,
@@ -440,10 +482,10 @@ async def get_placement_settings(
         college_id=college_id,
         college_name=college_name,
         default_academic_year=str(doc.get("default_academic_year") or _default_academic_year()),
-        min_eligible_cgpa=float(doc.get("min_eligible_cgpa") if doc.get("min_eligible_cgpa") is not None else 6.0),
-        max_backlogs=int(doc["max_backlogs"]) if doc.get("max_backlogs") is not None else None,
+        min_eligible_cgpa=_setting_min_cgpa(doc),
+        max_backlogs=_setting_max_backlogs(doc),
         email_notifications=bool(doc.get("email_notifications", True)),
-        updated_at=ts.isoformat() if hasattr(ts, "isoformat") else str(ts or ""),
+        updated_at=_iso_str(ts),
     )
 
 
@@ -635,12 +677,8 @@ async def list_college_students(
     college_id, college_name = _resolve_officer_college(current_officer)
     settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
     default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
-    college_min_cgpa = float(
-        settings_doc.get("min_eligible_cgpa") if settings_doc.get("min_eligible_cgpa") is not None else 6.0
-    )
-    college_max_backlogs = (
-        int(settings_doc["max_backlogs"]) if settings_doc.get("max_backlogs") is not None else None
-    )
+    college_min_cgpa = _setting_min_cgpa(settings_doc)
+    college_max_backlogs = _setting_max_backlogs(settings_doc)
 
     allowed_dept_list = [d.strip() for d in allowed_departments.split(",") if d.strip()]
     custom_criteria_active = any([
@@ -725,12 +763,8 @@ async def export_college_students(
     college_id, college_name = _resolve_officer_college(current_officer)
     settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
     default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
-    college_min_cgpa = float(
-        settings_doc.get("min_eligible_cgpa") if settings_doc.get("min_eligible_cgpa") is not None else 6.0
-    )
-    college_max_backlogs = (
-        int(settings_doc["max_backlogs"]) if settings_doc.get("max_backlogs") is not None else None
-    )
+    college_min_cgpa = _setting_min_cgpa(settings_doc)
+    college_max_backlogs = _setting_max_backlogs(settings_doc)
 
     dataset = await load_college_students_dataset(
         db=db,
@@ -768,12 +802,8 @@ async def import_college_students(
     college_id, college_name = _resolve_officer_college(current_officer)
     settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
     default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
-    min_cgpa = float(
-        settings_doc.get("min_eligible_cgpa") if settings_doc.get("min_eligible_cgpa") is not None else 6.0
-    )
-    max_backlogs = (
-        int(settings_doc["max_backlogs"]) if settings_doc.get("max_backlogs") is not None else None
-    )
+    min_cgpa = _setting_min_cgpa(settings_doc)
+    max_backlogs = _setting_max_backlogs(settings_doc)
 
     file_bytes = await file.read()
     if not file_bytes:
@@ -983,12 +1013,8 @@ async def get_college_student_profile(
     college_id, college_name = _resolve_officer_college(current_officer)
     settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
     default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
-    min_cgpa = float(
-        settings_doc.get("min_eligible_cgpa") if settings_doc.get("min_eligible_cgpa") is not None else 6.0
-    )
-    max_backlogs = (
-        int(settings_doc["max_backlogs"]) if settings_doc.get("max_backlogs") is not None else None
-    )
+    min_cgpa = _setting_min_cgpa(settings_doc)
+    max_backlogs = _setting_max_backlogs(settings_doc)
 
     user_doc, profile_doc = await _get_college_student_pair(db, student_id, college_id, college_name)
     return await build_complete_student_profile(
@@ -1012,12 +1038,8 @@ async def create_college_student(
     college_id, college_name = _resolve_officer_college(current_officer)
     settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
     default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
-    min_cgpa = float(
-        settings_doc.get("min_eligible_cgpa") if settings_doc.get("min_eligible_cgpa") is not None else 6.0
-    )
-    max_backlogs = (
-        int(settings_doc["max_backlogs"]) if settings_doc.get("max_backlogs") is not None else None
-    )
+    min_cgpa = _setting_min_cgpa(settings_doc)
+    max_backlogs = _setting_max_backlogs(settings_doc)
 
     try:
         user_doc, profile_doc = await create_college_student_record(
@@ -1062,12 +1084,8 @@ async def update_college_student(
     college_id, college_name = _resolve_officer_college(current_officer)
     settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
     default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
-    min_cgpa = float(
-        settings_doc.get("min_eligible_cgpa") if settings_doc.get("min_eligible_cgpa") is not None else 6.0
-    )
-    max_backlogs = (
-        int(settings_doc["max_backlogs"]) if settings_doc.get("max_backlogs") is not None else None
-    )
+    min_cgpa = _setting_min_cgpa(settings_doc)
+    max_backlogs = _setting_max_backlogs(settings_doc)
 
     user_doc, profile_doc = await _get_college_student_pair(db, student_id, college_id, college_name)
     oid = user_doc["_id"]
@@ -1184,12 +1202,8 @@ async def toggle_college_student_active_status(
     college_id, college_name = _resolve_officer_college(current_officer)
     settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
     default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
-    min_cgpa = float(
-        settings_doc.get("min_eligible_cgpa") if settings_doc.get("min_eligible_cgpa") is not None else 6.0
-    )
-    max_backlogs = (
-        int(settings_doc["max_backlogs"]) if settings_doc.get("max_backlogs") is not None else None
-    )
+    min_cgpa = _setting_min_cgpa(settings_doc)
+    max_backlogs = _setting_max_backlogs(settings_doc)
 
     user_doc, _profile_doc = await _get_college_student_pair(db, student_id, college_id, college_name)
     now = datetime.now(timezone.utc)
@@ -1228,12 +1242,8 @@ async def update_college_student_placement_status(
     college_id, college_name = _resolve_officer_college(current_officer)
     settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
     default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
-    min_cgpa = float(
-        settings_doc.get("min_eligible_cgpa") if settings_doc.get("min_eligible_cgpa") is not None else 6.0
-    )
-    max_backlogs = (
-        int(settings_doc["max_backlogs"]) if settings_doc.get("max_backlogs") is not None else None
-    )
+    min_cgpa = _setting_min_cgpa(settings_doc)
+    max_backlogs = _setting_max_backlogs(settings_doc)
 
     user_doc, _profile_doc = await _get_college_student_pair(db, student_id, college_id, college_name)
     now = datetime.now(timezone.utc)
@@ -1276,4 +1286,689 @@ async def update_college_student_placement_status(
         default_academic_year=default_year,
         min_cgpa=min_cgpa,
         max_backlogs=max_backlogs,
+    )
+
+
+# ── Placement Company Management Helpers & Endpoints ──────────────────────────
+
+
+_COMPANY_STATUS_RANK = {label: idx for idx, label in enumerate(COMPANY_COLLABORATION_STATUSES)}
+
+
+def _resolve_company_oid(company_id: str) -> ObjectId:
+    try:
+        return ObjectId(company_id)
+    except (InvalidId, Exception):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid company ID.")
+
+
+async def _get_college_company_doc(
+    db: AsyncIOMotorDatabase,
+    company_id: str,
+    college_id: str,
+) -> dict:
+    oid = _resolve_company_oid(company_id)
+    doc = await db.companies.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found.")
+    if str(doc.get("college_id") or "").strip().lower() != college_id.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied. Company belongs to another institution.",
+        )
+    return doc
+
+
+def _filter_and_sort_companies(
+    items: List[CompanyDirectoryItem],
+    *,
+    search: str = "",
+    industry: str = "",
+    location: str = "",
+    collaboration_status: str = "",
+    archived_filter: str = "active",
+    sort_by: str = "name",
+    sort_order: str = "asc",
+) -> List[CompanyDirectoryItem]:
+    filtered = items
+
+    q = (search or "").strip().lower()
+    if q:
+        filtered = [
+            c
+            for c in filtered
+            if q in c.name.lower()
+            or q in c.industry.lower()
+            or q in c.location.lower()
+            or q in c.hr_name.lower()
+            or q in c.hr_email.lower()
+        ]
+
+    ind_f = (industry or "").strip().lower()
+    if ind_f and ind_f != "all":
+        filtered = [c for c in filtered if c.industry.strip().lower() == ind_f]
+
+    loc_f = (location or "").strip().lower()
+    if loc_f and loc_f != "all":
+        filtered = [c for c in filtered if c.location.strip().lower() == loc_f]
+
+    st_f = (collaboration_status or "").strip().lower()
+    if st_f and st_f != "all":
+        filtered = [c for c in filtered if c.collaboration_status.strip().lower() == st_f]
+
+    arch_f = (archived_filter or "active").strip().lower()
+    if arch_f == "active":
+        filtered = [c for c in filtered if not c.is_archived]
+    elif arch_f == "archived":
+        filtered = [c for c in filtered if c.is_archived]
+
+    reverse = (sort_order or "asc").strip().lower() == "desc"
+    sb = (sort_by or "name").strip().lower()
+
+    def _sort_key(c: CompanyDirectoryItem):
+        if sb == "industry":
+            return (c.industry.lower(), c.name.lower())
+        if sb == "location":
+            return (c.location.lower(), c.name.lower())
+        if sb == "collaboration_status":
+            return (_COMPANY_STATUS_RANK.get(c.collaboration_status, 99), c.name.lower())
+        if sb == "jobs_offered":
+            return (c.total_openings_count, c.name.lower())
+        if sb == "students_hired":
+            return (c.students_hired, c.drives_count, c.name.lower())
+        if sb == "created_at":
+            return (c.created_at, c.name.lower())
+        return (c.name.lower(), c.industry.lower())
+
+    return sorted(filtered, key=_sort_key, reverse=reverse)
+
+
+@router.get("/companies", response_model=CompanyDirectoryResponse)
+async def list_college_companies(
+    search: str = Query("", max_length=120),
+    industry: str = Query("", max_length=120),
+    location: str = Query("", max_length=150),
+    collaboration_status: str = Query("", max_length=40),
+    archived: str = Query("active", max_length=20),
+    sort_by: str = Query("name", max_length=30),
+    sort_order: str = Query("asc", max_length=10),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(12, ge=1, le=100),
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, college_name = _resolve_officer_college(current_officer)
+    dataset = await load_college_companies_dataset(
+        db=db,
+        college_id=college_id,
+        college_name=college_name,
+    )
+    filtered = _filter_and_sort_companies(
+        dataset["items"],
+        search=search,
+        industry=industry,
+        location=location,
+        collaboration_status=collaboration_status,
+        archived_filter=archived,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+
+    total = len(filtered)
+    total_pages = max(1, math.ceil(total / page_size))
+    safe_page = min(page, total_pages)
+    start = (safe_page - 1) * page_size
+    page_items = filtered[start : start + page_size]
+
+    return CompanyDirectoryResponse(
+        items=page_items,
+        total=total,
+        page=safe_page,
+        page_size=page_size,
+        total_pages=total_pages,
+        analytics=dataset["analytics"],
+        industries=dataset["industries"],
+        locations=dataset["locations"],
+    )
+
+
+@router.get("/companies/export")
+async def export_college_companies(
+    format: str = Query("csv", pattern="^(csv|xlsx)$"),
+    search: str = Query("", max_length=120),
+    industry: str = Query("", max_length=120),
+    location: str = Query("", max_length=150),
+    collaboration_status: str = Query("", max_length=40),
+    archived: str = Query("all", max_length=20),
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, college_name = _resolve_officer_college(current_officer)
+    dataset = await load_college_companies_dataset(
+        db=db,
+        college_id=college_id,
+        college_name=college_name,
+    )
+    filtered = _filter_and_sort_companies(
+        dataset["items"],
+        search=search,
+        industry=industry,
+        location=location,
+        collaboration_status=collaboration_status,
+        archived_filter=archived,
+    )
+    raw, media_type, fname = export_companies_bytes(filtered, format)
+    return Response(
+        content=raw,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@router.post("/companies/upload-logo")
+async def upload_company_logo(
+    file: UploadFile = File(...),
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, _college_name = _resolve_officer_college(current_officer)
+    file_bytes = await file.read()
+    try:
+        mime_type = validate_company_logo_image(file.filename or "logo.png", file_bytes)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    cloud = upload_company_logo_asset(
+        file_bytes=file_bytes,
+        filename=file.filename or "company_logo.png",
+        college_id=college_id,
+    )
+    if cloud and cloud.get("url"):
+        return {
+            "logo_url": cloud["url"],
+            "public_id": cloud.get("public_id"),
+            "storage": "cloudinary",
+        }
+
+    now = datetime.now(timezone.utc)
+    logo_doc = {
+        "college_id": college_id,
+        "filename": file.filename or "logo.png",
+        "content_type": mime_type,
+        "data": Binary(file_bytes),
+        "created_at": now,
+    }
+    res = await db.company_logos.insert_one(logo_doc)
+    logo_id = str(res.inserted_id)
+    return {
+        "logo_url": f"/api/placement/companies/logos/{logo_id}",
+        "public_id": logo_id,
+        "storage": "mongodb",
+    }
+
+
+@router.get("/companies/logos/{logo_id}")
+async def get_company_logo_binary(
+    logo_id: str,
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    oid = _resolve_company_oid(logo_id)
+    doc = await db.company_logos.find_one({"_id": oid})
+    if not doc or not doc.get("data"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Logo not found.")
+    return Response(
+        content=bytes(doc["data"]),
+        media_type=str(doc.get("content_type") or "image/png"),
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/companies/{company_id}", response_model=CompanyCompleteProfileResponse)
+async def get_college_company_profile(
+    company_id: str,
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, college_name = _resolve_officer_college(current_officer)
+    settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
+    default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
+    comp_doc = await _get_college_company_doc(db, company_id, college_id)
+    return await build_complete_company_profile(
+        db=db,
+        company_doc=comp_doc,
+        college_id=college_id,
+        college_name=college_name,
+        default_academic_year=default_year,
+    )
+
+
+@router.post("/companies", response_model=CompanyCompleteProfileResponse, status_code=status.HTTP_201_CREATED)
+async def create_college_company(
+    payload: CompanyCreatePayload,
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, college_name = _resolve_officer_college(current_officer)
+    settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
+    default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
+
+    clean_name = re.sub(r"\s+", " ", payload.name.strip())
+    norm_key = clean_name.lower()
+
+    # Duplicate check within same college
+    async for existing in db.companies.find({"college_id": college_id}):
+        ex_name = re.sub(r"\s+", " ", str(existing.get("name") or "").strip()).lower()
+        if ex_name == norm_key:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Company '{existing.get('name')}' is already registered for your college.",
+            )
+
+    try:
+        website_url = normalize_http_url(payload.website)
+        linkedin_url = normalize_http_url(payload.linkedin_url)
+        logo_url = normalize_logo_src(payload.logo_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    now = datetime.now(timezone.utc)
+    is_archived = payload.collaboration_status == "Inactive"
+    doc = {
+        "college_id": college_id,
+        "college_name": college_name,
+        "name": clean_name,
+        "name_normalized": norm_key,
+        "logo_url": logo_url,
+        "industry": payload.industry.strip(),
+        "domain": payload.industry.strip(),
+        "website": website_url,
+        "description": payload.description.strip(),
+        "location": payload.location.strip(),
+        "company_size": payload.company_size.strip(),
+        "hr_name": payload.hr_name.strip(),
+        "hr_email": str(payload.hr_email).strip().lower() if payload.hr_email else "",
+        "hr_phone": payload.hr_phone.strip(),
+        "linkedin_url": linkedin_url,
+        "collaboration_status": payload.collaboration_status,
+        "is_archived": is_archived,
+        "follow_up_date": payload.follow_up_date.strip(),
+        "partnership_agreement": payload.partnership_agreement.strip(),
+        "notes": payload.notes.strip(),
+        "communication_logs": [],
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await db.companies.insert_one(doc)
+    doc["_id"] = res.inserted_id
+    cid = str(res.inserted_id)
+
+    await db.placement_activities.insert_one({
+        "college_id": college_id,
+        "company_id": cid,
+        "academic_year": default_year,
+        "activity_type": "company_registered",
+        "title": f"Registered company {clean_name}",
+        "description": f"Industry: {payload.industry.strip() or 'General'} • Status: {payload.collaboration_status}",
+        "created_at": now,
+    })
+
+    return await build_complete_company_profile(
+        db=db,
+        company_doc=doc,
+        college_id=college_id,
+        college_name=college_name,
+        default_academic_year=default_year,
+    )
+
+
+@router.put("/companies/{company_id}", response_model=CompanyCompleteProfileResponse)
+async def update_college_company(
+    company_id: str,
+    payload: CompanyUpdatePayload,
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, college_name = _resolve_officer_college(current_officer)
+    settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
+    default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
+
+    comp_doc = await _get_college_company_doc(db, company_id, college_id)
+    oid = comp_doc["_id"]
+    now = datetime.now(timezone.utc)
+    updates: Dict[str, Any] = {"updated_at": now}
+
+    if payload.name is not None:
+        clean_name = re.sub(r"\s+", " ", payload.name.strip())
+        norm_key = clean_name.lower()
+        async for existing in db.companies.find({"college_id": college_id}):
+            if str(existing["_id"]) == company_id:
+                continue
+            if re.sub(r"\s+", " ", str(existing.get("name") or "").strip()).lower() == norm_key:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Another company named '{existing.get('name')}' already exists.",
+                )
+        updates["name"] = clean_name
+        updates["name_normalized"] = norm_key
+
+    try:
+        if payload.website is not None:
+            updates["website"] = normalize_http_url(payload.website)
+        if payload.linkedin_url is not None:
+            updates["linkedin_url"] = normalize_http_url(payload.linkedin_url)
+        if payload.logo_url is not None:
+            updates["logo_url"] = normalize_logo_src(payload.logo_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    if payload.industry is not None:
+        updates["industry"] = payload.industry.strip()
+        updates["domain"] = payload.industry.strip()
+    if payload.description is not None:
+        updates["description"] = payload.description.strip()
+    if payload.location is not None:
+        updates["location"] = payload.location.strip()
+    if payload.company_size is not None:
+        updates["company_size"] = payload.company_size.strip()
+    if payload.hr_name is not None:
+        updates["hr_name"] = payload.hr_name.strip()
+    if "hr_email" in payload.model_fields_set:
+        updates["hr_email"] = str(payload.hr_email).strip().lower() if payload.hr_email else ""
+    if payload.hr_phone is not None:
+        updates["hr_phone"] = payload.hr_phone.strip()
+    if payload.collaboration_status is not None:
+        updates["collaboration_status"] = payload.collaboration_status
+        updates["is_archived"] = payload.collaboration_status == "Inactive"
+    if payload.follow_up_date is not None:
+        updates["follow_up_date"] = payload.follow_up_date.strip()
+    if payload.partnership_agreement is not None:
+        updates["partnership_agreement"] = payload.partnership_agreement.strip()
+    if payload.notes is not None:
+        updates["notes"] = payload.notes.strip()
+
+    await db.companies.update_one({"_id": oid}, {"$set": updates})
+    updated_doc = await _get_college_company_doc(db, company_id, college_id)
+    return await build_complete_company_profile(
+        db=db,
+        company_doc=updated_doc,
+        college_id=college_id,
+        college_name=college_name,
+        default_academic_year=default_year,
+    )
+
+
+@router.patch("/companies/{company_id}/status", response_model=CompanyCompleteProfileResponse)
+async def update_college_company_status(
+    company_id: str,
+    payload: CompanyStatusUpdatePayload,
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, college_name = _resolve_officer_college(current_officer)
+    settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
+    default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
+
+    comp_doc = await _get_college_company_doc(db, company_id, college_id)
+    now = datetime.now(timezone.utc)
+    is_archived = payload.collaboration_status == "Inactive"
+
+    await db.companies.update_one(
+        {"_id": comp_doc["_id"]},
+        {
+            "$set": {
+                "collaboration_status": payload.collaboration_status,
+                "is_archived": is_archived,
+                "updated_at": now,
+            }
+        },
+    )
+    await db.placement_activities.insert_one({
+        "college_id": college_id,
+        "company_id": company_id,
+        "academic_year": default_year,
+        "activity_type": "company_status_updated",
+        "title": f"{comp_doc.get('name')} → {payload.collaboration_status}",
+        "description": payload.notes.strip() or f"Collaboration status updated to {payload.collaboration_status}.",
+        "created_at": now,
+    })
+    updated_doc = await _get_college_company_doc(db, company_id, college_id)
+    return await build_complete_company_profile(
+        db=db,
+        company_doc=updated_doc,
+        college_id=college_id,
+        college_name=college_name,
+        default_academic_year=default_year,
+    )
+
+
+@router.patch("/companies/{company_id}/archive", response_model=CompanyCompleteProfileResponse)
+async def archive_or_restore_college_company(
+    company_id: str,
+    payload: CompanyArchivePayload,
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, college_name = _resolve_officer_college(current_officer)
+    settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
+    default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
+
+    comp_doc = await _get_college_company_doc(db, company_id, college_id)
+    now = datetime.now(timezone.utc)
+    next_status = "Inactive" if payload.is_archived else (
+        "Prospect" if comp_doc.get("collaboration_status") == "Inactive" else comp_doc.get("collaboration_status", "Prospect")
+    )
+
+    await db.companies.update_one(
+        {"_id": comp_doc["_id"]},
+        {
+            "$set": {
+                "is_archived": payload.is_archived,
+                "collaboration_status": next_status,
+                "updated_at": now,
+            }
+        },
+    )
+    await db.placement_activities.insert_one({
+        "college_id": college_id,
+        "company_id": company_id,
+        "academic_year": default_year,
+        "activity_type": "company_archived" if payload.is_archived else "company_restored",
+        "title": f"{'Archived' if payload.is_archived else 'Restored'} {comp_doc.get('name')}",
+        "description": "Historical drives and hiring records remain preserved.",
+        "created_at": now,
+    })
+    updated_doc = await _get_college_company_doc(db, company_id, college_id)
+    return await build_complete_company_profile(
+        db=db,
+        company_doc=updated_doc,
+        college_id=college_id,
+        college_name=college_name,
+        default_academic_year=default_year,
+    )
+
+
+@router.post("/companies/{company_id}/communications", response_model=CompanyCompleteProfileResponse)
+async def add_company_communication_log(
+    company_id: str,
+    payload: CompanyCommunicationPayload,
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, college_name = _resolve_officer_college(current_officer)
+    settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
+    default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
+
+    comp_doc = await _get_college_company_doc(db, company_id, college_id)
+    now = datetime.now(timezone.utc)
+    entry = CompanyCommunicationLog(
+        id=str(uuid.uuid4())[:12],
+        log_type=payload.log_type,
+        summary=payload.summary.strip(),
+        discussed_by=str(current_officer.get("full_name") or "Placement Officer"),
+        meeting_date=payload.meeting_date.strip() or now.date().isoformat(),
+        follow_up_date=payload.follow_up_date.strip(),
+        created_at=now.isoformat(),
+    ).model_dump()
+
+    logs = list(comp_doc.get("communication_logs") or [])
+    logs.append(entry)
+
+    set_fields: Dict[str, Any] = {
+        "communication_logs": logs,
+        "updated_at": now,
+    }
+    if payload.follow_up_date.strip():
+        set_fields["follow_up_date"] = payload.follow_up_date.strip()
+    if payload.partnership_agreement is not None:
+        set_fields["partnership_agreement"] = payload.partnership_agreement.strip()
+
+    await db.companies.update_one({"_id": comp_doc["_id"]}, {"$set": set_fields})
+    await db.placement_activities.insert_one({
+        "college_id": college_id,
+        "company_id": company_id,
+        "academic_year": default_year,
+        "activity_type": "company_communication",
+        "title": f"{comp_doc.get('name')} • {payload.log_type.title()}",
+        "description": payload.summary.strip()[:200],
+        "created_at": now,
+    })
+    updated_doc = await _get_college_company_doc(db, company_id, college_id)
+    return await build_complete_company_profile(
+        db=db,
+        company_doc=updated_doc,
+        college_id=college_id,
+        college_name=college_name,
+        default_academic_year=default_year,
+    )
+
+
+@router.post("/companies/{company_id}/drives", response_model=CompanyDriveRecord, status_code=status.HTTP_201_CREATED)
+async def create_company_recruitment_drive(
+    company_id: str,
+    payload: CompanyDriveCreatePayload,
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, _college_name = _resolve_officer_college(current_officer)
+    settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
+    default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
+
+    comp_doc = await _get_college_company_doc(db, company_id, college_id)
+    cname = str(comp_doc.get("name") or "")
+    ac_year = (payload.academic_year or default_year).strip()
+    now = datetime.now(timezone.utc)
+
+    drive_doc = {
+        "college_id": college_id,
+        "company_id": company_id,
+        "company_name": cname,
+        "title": f"{cname} — {payload.job_role.strip()}",
+        "job_role": payload.job_role.strip(),
+        "drive_date": payload.drive_date.strip(),
+        "registration_deadline": payload.registration_deadline.strip(),
+        "vacancies": payload.vacancies,
+        "salary_package": payload.salary_package.strip(),
+        "min_cgpa": payload.min_cgpa,
+        "max_backlogs": payload.max_backlogs,
+        "branches_eligible": [b.strip() for b in payload.branches_eligible if b.strip()],
+        "registered_student_ids": [],
+        "shortlisted_student_ids": [],
+        "selected_student_ids": [],
+        "status": payload.status,
+        "academic_year": ac_year,
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await db.placement_drives.insert_one(drive_doc)
+
+    if payload.status in ("upcoming", "ongoing") and comp_doc.get("collaboration_status") in ("Prospect", "Contacted", "Interested"):
+        await db.companies.update_one(
+            {"_id": comp_doc["_id"]},
+            {"$set": {"collaboration_status": "Recruitment Ongoing", "is_archived": False, "updated_at": now}},
+        )
+
+    await db.placement_activities.insert_one({
+        "college_id": college_id,
+        "company_id": company_id,
+        "academic_year": ac_year,
+        "activity_type": "drive_created",
+        "title": f"Drive scheduled: {cname} ({payload.job_role.strip()})",
+        "description": f"Drive Date: {payload.drive_date.strip()} • Vacancies: {payload.vacancies}",
+        "created_at": now,
+    })
+
+    return CompanyDriveRecord(
+        id=str(res.inserted_id),
+        company_id=company_id,
+        company_name=cname,
+        job_role=drive_doc["job_role"],
+        title=drive_doc["title"],
+        drive_date=drive_doc["drive_date"],
+        registration_deadline=drive_doc["registration_deadline"],
+        vacancies=drive_doc["vacancies"],
+        salary_package=drive_doc["salary_package"],
+        min_cgpa=drive_doc["min_cgpa"],
+        max_backlogs=drive_doc["max_backlogs"],
+        branches_eligible=drive_doc["branches_eligible"],
+        status=drive_doc["status"],
+        academic_year=ac_year,
+    )
+
+
+@router.post("/companies/{company_id}/jobs", response_model=CompanyJobListingSummary, status_code=status.HTTP_201_CREATED)
+async def create_company_job_or_internship(
+    company_id: str,
+    payload: CompanyJobCreatePayload,
+    current_officer: dict = Depends(get_current_placement_officer),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    college_id, _college_name = _resolve_officer_college(current_officer)
+    settings_doc = await db.placement_settings.find_one({"college_id": college_id}) or {}
+    default_year = str(settings_doc.get("default_academic_year") or _default_academic_year()).strip()
+
+    comp_doc = await _get_college_company_doc(db, company_id, college_id)
+    cname = str(comp_doc.get("name") or "")
+    now = datetime.now(timezone.utc)
+
+    job_doc = {
+        "college_id": college_id,
+        "company_id": company_id,
+        "company_name": cname,
+        "title": payload.title.strip(),
+        "job_type": payload.job_type,
+        "work_mode": payload.work_mode,
+        "location": (payload.location or comp_doc.get("location") or "").strip(),
+        "salary": payload.salary.strip(),
+        "description": payload.description.strip(),
+        "skills_required": [s.strip() for s in payload.skills_required if s.strip()],
+        "vacancies": payload.vacancies,
+        "external_url": str(comp_doc.get("website") or ""),
+        "source": "college_placement",
+        "is_active": True,
+        "posted_at": now,
+    }
+    res = await db.jobs.insert_one(job_doc)
+
+    await db.placement_activities.insert_one({
+        "college_id": college_id,
+        "company_id": company_id,
+        "academic_year": default_year,
+        "activity_type": "job_posted",
+        "title": f"Opening added: {cname} — {payload.title.strip()}",
+        "description": f"{payload.job_type} • {payload.work_mode} • {payload.vacancies} vacancy(ies)",
+        "created_at": now,
+    })
+
+    return CompanyJobListingSummary(
+        id=str(res.inserted_id),
+        title=job_doc["title"],
+        job_type=job_doc["job_type"],
+        work_mode=job_doc["work_mode"],
+        location=job_doc["location"],
+        salary=job_doc["salary"],
+        skills_required=job_doc["skills_required"],
+        vacancies=job_doc["vacancies"],
+        applicants_count=0,
+        is_active=True,
+        posted_at=now.isoformat(),
     )

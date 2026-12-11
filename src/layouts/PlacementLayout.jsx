@@ -38,7 +38,7 @@ const NAV_SECTIONS = [
   {
     heading: 'RECRUITMENT',
     items: [
-      { label: 'Companies', to: '/placement/companies', icon: Building2, live: false },
+      { label: 'Companies', to: '/placement/companies', icon: Building2, live: true },
       { label: 'Placement Drives', to: '/placement/drives', icon: CalendarRange, live: false },
       { label: 'Applications', to: '/placement/applications', icon: FileSpreadsheet, live: false },
       { label: 'Shortlisting', to: '/placement/shortlisting', icon: ListChecks, live: false },

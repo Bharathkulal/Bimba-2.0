@@ -37,6 +37,7 @@ class PlacementTestDB(FullPlatformDB):
     def __init__(self):
         super().__init__()
         self.companies = InMemoryCollection()
+        self.company_logos = InMemoryCollection()
         self.placement_drives = InMemoryCollection()
         self.placement_offers = InMemoryCollection()
         self.placement_activities = InMemoryCollection()
@@ -491,3 +492,227 @@ async def test_placement_student_management_full_lifecycle(placement_env):
     )
     blk_hdr = {"Authorization": f"Bearer {reg_stu.json()['access_token']}"}
     assert (await client.get("/api/placement/students", headers=blk_hdr)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_placement_company_management_full_lifecycle(placement_env):
+    import io
+    import openpyxl
+    from unittest.mock import patch
+
+    client, db = placement_env
+    now = datetime.now(timezone.utc)
+
+    # 1. Placement Officer A login + Officer B for college isolation
+    login_a = await client.post("/api/v1/auth/login", json={"username": "tpo_bbhegde", "password": "Tpo@2026"})
+    assert login_a.status_code == 200
+    headers_a = {"Authorization": f"Bearer {login_a.json()['access_token']}"}
+
+    await db.users.insert_one({
+        "full_name": "Other TPO",
+        "email": "other2@inst.edu",
+        "hashed_password": hash_password("OtherPass123!"),
+        "role": "placement_officer",
+        "college_id": "other-inst",
+        "college_name": "Other Inst",
+        "is_active": True,
+        "created_at": now,
+        "updated_at": now,
+    })
+    login_b = await client.post("/api/v1/auth/login", json={"email": "other2@inst.edu", "password": "OtherPass123!"})
+    headers_b = {"Authorization": f"Bearer {login_b.json()['access_token']}"}
+
+    # 2. Seed a college student to verify applicants / shortlisted / selected / hiring history
+    stu_res = await client.post(
+        "/api/placement/students",
+        headers=headers_a,
+        json={
+            "full_name": "Kiran Hegde",
+            "email": "kiran@bbhegde.edu",
+            "usn": "4BB23BCA10",
+            "department": "BCA",
+            "semester": "6",
+            "cgpa": 8.8,
+        },
+    )
+    assert stu_res.status_code == 201
+    stu_id = stu_res.json()["id"]
+
+    # 3. Upload valid PNG logo (and reject spoofed PNG)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    with patch("app.api.v1.endpoints.placement.upload_company_logo_asset", return_value=None):
+        up_logo = await client.post(
+            "/api/placement/companies/upload-logo",
+            headers=headers_a,
+            files={"file": ("infosys.png", png_bytes, "image/png")},
+        )
+    assert up_logo.status_code == 200, up_logo.text
+    logo_url = up_logo.json()["logo_url"]
+    logo_fetch = await client.get(logo_url)
+    assert logo_fetch.status_code == 200
+
+    bad_logo = await client.post(
+        "/api/placement/companies/upload-logo",
+        headers=headers_a,
+        files={"file": ("bad.png", b"not-a-png", "image/png")},
+    )
+    assert bad_logo.status_code == 400
+
+    # 4. Create company + prevent duplicate + reject XSS URL
+    c1 = await client.post(
+        "/api/placement/companies",
+        headers=headers_a,
+        json={
+            "name": "Infosys Limited",
+            "logo_url": logo_url,
+            "industry": "IT Services",
+            "website": "infosys.com",
+            "location": "Bengaluru",
+            "company_size": "1000+",
+            "hr_name": "Priya Nair",
+            "hr_email": "priya.nair@infosys.com",
+            "hr_phone": "+91-9876500001",
+            "linkedin_url": "linkedin.com/company/infosys",
+            "collaboration_status": "Partnership Active",
+            "partnership_agreement": "Annual Campus MOU 2026",
+        },
+    )
+    assert c1.status_code == 201, c1.text
+    comp_id = c1.json()["id"]
+    assert c1.json()["website"] == "https://infosys.com"
+
+    dup = await client.post(
+        "/api/placement/companies",
+        headers=headers_a,
+        json={"name": "  infosys   limited  ", "industry": "IT"},
+    )
+    assert dup.status_code == 409
+
+    xss_co = await client.post(
+        "/api/placement/companies",
+        headers=headers_a,
+        json={"name": "BadURL Corp", "website": "javascript:alert(1)"},
+    )
+    assert xss_co.status_code == 400
+
+    # Second prospect company
+    c2 = await client.post(
+        "/api/placement/companies",
+        headers=headers_a,
+        json={"name": "Coastal FinTech", "industry": "FinTech", "location": "Mangaluru", "collaboration_status": "Contacted"},
+    )
+    assert c2.status_code == 201
+    comp2_id = c2.json()["id"]
+
+    # 5. Post linked Job & Internship + Recruitment Drive + Offer
+    j_res = await client.post(
+        f"/api/placement/companies/{comp_id}/jobs",
+        headers=headers_a,
+        json={"title": "Systems Engineer", "job_type": "Full-Time", "work_mode": "Hybrid", "salary": "4.5 LPA", "vacancies": 10},
+    )
+    assert j_res.status_code == 201
+
+    i_res = await client.post(
+        f"/api/placement/companies/{comp_id}/jobs",
+        headers=headers_a,
+        json={"title": "Software Intern", "job_type": "Internship", "work_mode": "On-site", "salary": "15k/mo", "vacancies": 5},
+    )
+    assert i_res.status_code == 201
+
+    d_res = await client.post(
+        f"/api/placement/companies/{comp_id}/drives",
+        headers=headers_a,
+        json={
+            "job_role": "Systems Engineer",
+            "drive_date": "2026-12-20",
+            "vacancies": 10,
+            "salary_package": "4.5 LPA",
+            "min_cgpa": 7.0,
+            "branches_eligible": ["BCA", "CS"],
+            "status": "upcoming",
+        },
+    )
+    assert d_res.status_code == 201
+    drive_oid = ObjectId(d_res.json()["id"])
+    await db.placement_drives.update_one(
+        {"_id": drive_oid},
+        {"$set": {"registered_student_ids": [stu_id], "shortlisted_student_ids": [stu_id], "selected_student_ids": [stu_id]}},
+    )
+    await db.placement_offers.insert_one({
+        "college_id": "bbhegde-kundapura",
+        "company_id": comp_id,
+        "company_name": "Infosys Limited",
+        "student_id": stu_id,
+        "job_role": "Systems Engineer",
+        "package_lpa": "4.5 LPA",
+        "status": "accepted",
+        "academic_year": "2026-27",
+        "created_at": now,
+    })
+
+    # 6. Directory listing, filters, analytics & complete company dossier
+    dir_resp = await client.get("/api/placement/companies?sort_by=students_hired&sort_order=desc", headers=headers_a)
+    assert dir_resp.status_code == 200, dir_resp.text
+    dbody = dir_resp.json()
+    assert dbody["total"] == 2
+    assert dbody["analytics"]["total_companies"] == 2
+    assert dbody["analytics"]["active_partner_companies"] == 1
+    assert dbody["analytics"]["companies_contacted"] == 2
+    assert dbody["analytics"]["companies_offering_internships"] == 1
+    assert dbody["analytics"]["companies_offering_fulltime"] == 1
+    assert dbody["analytics"]["total_recruitment_drives"] == 1
+    assert dbody["analytics"]["total_students_hired"] == 1
+    assert dbody["items"][0]["name"] == "Infosys Limited"
+    assert dbody["items"][0]["students_hired"] == 1
+
+    prof = await client.get(f"/api/placement/companies/{comp_id}", headers=headers_a)
+    assert prof.status_code == 200, prof.text
+    pdata = prof.json()
+    assert len(pdata["jobs_and_internships"]) == 2
+    assert len(pdata["recruitment_drives"]) == 1
+    assert len(pdata["applicants"]) == 1
+    assert len(pdata["shortlisted_students"]) == 1
+    assert len(pdata["selected_students"]) == 1
+    assert len(pdata["hiring_history"]) == 1
+
+    # 7. CRM Communication log + Edit + Status + Archive/Restore
+    comm = await client.post(
+        f"/api/placement/companies/{comp_id}/communications",
+        headers=headers_a,
+        json={"log_type": "meeting", "summary": "Confirmed PPT schedule for Dec 20.", "follow_up_date": "2026-12-18"},
+    )
+    assert comm.status_code == 200
+    assert len(comm.json()["communication_logs"]) == 1
+    assert comm.json()["follow_up_date"] == "2026-12-18"
+
+    arch = await client.patch(
+        f"/api/placement/companies/{comp2_id}/archive",
+        headers=headers_a,
+        json={"is_archived": True},
+    )
+    assert arch.status_code == 200
+    assert arch.json()["is_archived"] is True
+    assert arch.json()["collaboration_status"] == "Inactive"
+
+    # Active filter excludes archived company
+    act_only = await client.get("/api/placement/companies?archived=active", headers=headers_a)
+    assert act_only.json()["total"] == 1
+
+    # 8. Cross-college & Student role block
+    assert (await client.get(f"/api/placement/companies/{comp_id}", headers=headers_b)).status_code == 403
+    reg_stu = await client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "Blocked Stu 2", "email": "blk2@college.edu", "password": "StrongPassword123!"},
+    )
+    blk_hdr = {"Authorization": f"Bearer {reg_stu.json()['access_token']}"}
+    assert (await client.get("/api/placement/companies", headers=blk_hdr)).status_code == 403
+
+    # 9. Export CSV & Excel
+    exp_csv = await client.get("/api/placement/companies/export?format=csv", headers=headers_a)
+    assert exp_csv.status_code == 200
+    assert "Infosys Limited" in exp_csv.text
+
+    exp_xlsx = await client.get("/api/placement/companies/export?format=xlsx", headers=headers_a)
+    assert exp_xlsx.status_code == 200
+    wb_out = openpyxl.load_workbook(io.BytesIO(exp_xlsx.content))
+    assert wb_out.active.max_row == 3  # header + 2 companies
