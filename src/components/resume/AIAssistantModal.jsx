@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { sanitizeRichHtml } from '../../utils/sanitizeHtml';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Sparkles,
@@ -388,7 +389,7 @@ export default function AIAssistantModal({
               ) : (
                 <div
                   className="text-xs text-neutral-300 leading-relaxed [&_ul]:list-disc [&_ul]:pl-4 [&_p]:my-1"
-                  dangerouslySetInnerHTML={{ __html: sectionMeta.originalContent || '<p>Empty</p>' }}
+                  dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(sectionMeta.originalContent || '<p>Empty</p>') }}
                 />
               )}
             </div>
@@ -435,7 +436,7 @@ export default function AIAssistantModal({
               ) : (
                 <div
                   className="text-xs text-white leading-relaxed [&_ul]:list-disc [&_ul]:pl-4 [&_p]:my-1"
-                  dangerouslySetInnerHTML={{ __html: result.suggested_content }}
+                  dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(result.suggested_content) }}
                 />
               )}
             </div>

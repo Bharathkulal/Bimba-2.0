@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { sanitizeRichHtml } from '../../utils/sanitizeHtml';
 import { useNavigate, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -234,7 +235,7 @@ export default function PlacementAnnouncementDetailPage() {
           <h2 className="text-sm font-bold text-slate-900">Announcement Content</h2>
           <div
             className="prose prose-sm max-w-none text-slate-800 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
-            dangerouslySetInnerHTML={{ __html: detail.content_html }}
+            dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(detail.content_html) }}
           />
           {detail.attachments?.length > 0 && (
             <div className="pt-3 border-t border-slate-100 space-y-2">

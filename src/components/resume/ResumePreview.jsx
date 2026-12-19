@@ -1,14 +1,6 @@
 import React from 'react';
 import { DEFAULT_SECTION_ORDER } from '../../services/resumeApi';
-
-function sanitizePreviewHtml(htmlString) {
-  if (!htmlString) return '';
-  // Strip script/style/event attributes for safe rendering in preview
-  return htmlString
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/on\w+="[^"]*"/gi, '')
-    .replace(/on\w+='[^']*'/gi, '');
-}
+import { sanitizeRichHtml } from '../../utils/sanitizeHtml';
 
 const FONT_CLASS_MAP = {
   inter: "font-['Inter',sans-serif]",
@@ -70,7 +62,7 @@ export default function ResumePreview({ resumeData }) {
     return (
       <div
         className={`text-neutral-800 ${sizeSpec.body} [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_p]:my-0.5 [&_li]:my-0.5 [&_a]:underline [&_a]:text-blue-700`}
-        dangerouslySetInnerHTML={{ __html: sanitizePreviewHtml(html) }}
+        dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(html) }}
       />
     );
   };

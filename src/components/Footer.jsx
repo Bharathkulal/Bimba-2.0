@@ -134,7 +134,7 @@ export default function Footer({ onReplayIntro }) {
                 <a
                   href="https://github.com/Bharathkulal"
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="text-xs text-[#A1A1A1] hover:text-white transition flex items-center gap-1 font-mono"
                 >
                   <span>github.com/Bharathkulal</span>

@@ -604,9 +604,8 @@ async def create_college_officer_account(
         module="Settings",
         description=f"Created {role_clean} account for {doc['full_name']} ({email_low})",
     )
-    return (await list_college_officer_accounts(db, college_id, college_name) and next(
-        a for a in await list_college_officer_accounts(db, college_id, college_name) if a.id == uid
-    ))
+    accounts = await list_college_officer_accounts(db, college_id, college_name)
+    return next(a for a in accounts if a.id == uid)
 
 
 async def update_college_officer_account(
@@ -932,7 +931,7 @@ async def _resolve_coordinator_name(
     coord_uid: Optional[str],
     fallback_name: str = "",
 ) -> str:
-    clean_uid = str(coord_uid or "").strip()
+    clean_uid = (coord_uid or "").strip()
     if clean_uid:
         try:
             u_doc = await db.users.find_one({"_id": ObjectId(clean_uid)})
@@ -951,11 +950,16 @@ async def create_college_department(
     payload: DepartmentCreatePayload,
 ) -> DepartmentItemResponse:
     col = getattr(db, "placement_departments", None)
+    if col is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Departments collection is unavailable.",
+        )
     code_up = payload.code.strip().upper()
-    if col is not None and await col.find_one({"college_id": college_id, "code": code_up}):
+    if await col.find_one({"college_id": college_id, "code": code_up}):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Department code '{code_up}' already exists.")
 
-    coord_uid = str(payload.coordinator_user_id or "").strip()
+    coord_uid = (payload.coordinator_user_id or "").strip()
     coord_name = await _resolve_coordinator_name(db, coord_uid, payload.coordinator_name)
 
     now = datetime.now(timezone.utc)
@@ -998,7 +1002,12 @@ async def update_college_department(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid department ID.")
 
     col = getattr(db, "placement_departments", None)
-    existing = await col.find_one({"_id": oid, "college_id": college_id}) if col is not None else None
+    if col is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Departments collection is unavailable.",
+        )
+    existing = await col.find_one({"_id": oid, "college_id": college_id})
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department not found.")
 
@@ -1102,10 +1111,15 @@ async def upsert_academic_year_config(
     year_id: Optional[str] = None,
 ) -> AcademicYearConfigItem:
     col = getattr(db, "placement_academic_years", None)
+    if col is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Academic years collection is unavailable.",
+        )
     now = datetime.now(timezone.utc)
     yl = payload.year_label.strip()
 
-    if payload.is_current and col is not None:
+    if payload.is_current:
         await col.update_many({"college_id": college_id}, {"$set": {"is_current": False}})
         await db.placement_settings.update_one(
             {"college_id": college_id},

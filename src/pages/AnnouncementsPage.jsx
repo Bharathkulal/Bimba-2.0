@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { sanitizeRichHtml } from '../utils/sanitizeHtml';
 import { motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -377,7 +378,7 @@ export default function AnnouncementsPage() {
 
                 <div
                   className="prose prose-sm max-w-none text-neutral-800 leading-relaxed [&_h2]:text-base [&_h2]:font-bold [&_h3]:text-sm [&_h3]:font-bold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_a]:text-[#EA580C] [&_a]:underline"
-                  dangerouslySetInnerHTML={{ __html: activeAnn.content_html }}
+                  dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(activeAnn.content_html) }}
                 />
 
                 {activeAnn.attachments?.length > 0 && (

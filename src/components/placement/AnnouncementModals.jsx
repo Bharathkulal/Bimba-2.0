@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { sanitizeRichHtml } from '../../utils/sanitizeHtml';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
@@ -458,7 +459,7 @@ export function AnnouncementFormModal({
             {form.short_description && <p className="text-xs text-slate-600">{form.short_description}</p>}
             <div
               className="prose prose-sm max-w-none border-t border-slate-100 pt-3 text-slate-800 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
-              dangerouslySetInnerHTML={{ __html: form.content_html || '<p>No content entered yet.</p>' }}
+              dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(form.content_html || '<p>No content entered yet.</p>') }}
             />
           </div>
         ) : (

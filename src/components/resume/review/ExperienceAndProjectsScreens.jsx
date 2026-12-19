@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { safeExternalUrl } from '../../../utils/safeUrl';
 import {
   ArrowLeft,
   Plus,
@@ -1003,14 +1004,14 @@ export function ProjectReviewScreen({
 
                     {(proj.github_url || proj.live_url) && (
                       <div className="flex flex-wrap gap-3 text-xs text-[#1D4ED8]">
-                        {proj.github_url && (
-                          <a href={proj.github_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:underline break-all">
+                        {safeExternalUrl(proj.github_url) && (
+                          <a href={safeExternalUrl(proj.github_url)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:underline break-all">
                             <span>GitHub</span>
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         )}
-                        {proj.live_url && (
-                          <a href={proj.live_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:underline break-all">
+                        {safeExternalUrl(proj.live_url) && (
+                          <a href={safeExternalUrl(proj.live_url)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:underline break-all">
                             <span>Live Demo</span>
                             <ExternalLink className="w-3 h-3" />
                           </a>
