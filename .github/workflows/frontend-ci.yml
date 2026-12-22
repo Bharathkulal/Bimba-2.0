@@ -13,6 +13,7 @@ on:
       - "vite.config.js"
       - "package.json"
       - "package-lock.json"
+      - "vitest.config.js"
       - "vercel.json"
       - ".github/workflows/frontend-ci.yml"
   pull_request:
@@ -26,6 +27,7 @@ on:
       - "vite.config.js"
       - "package.json"
       - "package-lock.json"
+      - "vitest.config.js"
       - "vercel.json"
       - ".github/workflows/frontend-ci.yml"
   workflow_dispatch:
@@ -74,6 +76,12 @@ jobs:
             echo "lint_status=not_configured" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Run frontend tests (Vitest)
+        id: test
+        env:
+          CI: "true"
+        run: npm test
+
       - name: Build production bundle (npm run build)
         id: build
         run: npm run build
@@ -90,6 +98,15 @@ jobs:
             exit 1
           fi
           echo "Production bundle test-UI scan passed (0 matches)."
+
+      - name: Upload frontend test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-test-report-${{ github.sha }}
+          path: frontend-test-report.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload dist artifact
         if: steps.build.outcome == 'success'
@@ -114,8 +131,22 @@ jobs:
               echo "| Lint (\`npm run lint\`) | \`${{ steps.lint.outcome }}\` |"
             fi
             echo "| Build (\`npm run build\`) | \`${{ steps.build.outcome }}\` |"
+            echo "| Tests (\`npm test\`) | \`${{ steps.test.outcome }}\` |"
             echo "| \`vercel.json\` validation | \`${{ steps.vercel_cfg.outcome }}\` |"
             echo "| Production bundle credential scan | \`${{ steps.bundle_scan.outcome }}\` |"
+            if [ -f frontend-test-report.xml ]; then
+              node -e '
+                const fs = require("fs");
+                const xml = fs.readFileSync("frontend-test-report.xml", "utf8");
+                const get = (re) => [...xml.matchAll(re)].reduce((s, m) => s + Number(m[1] || 0), 0);
+                const tests = get(/<testsuite[^>]*tests="(\d+)"/g);
+                const failures = get(/<testsuite[^>]*failures="(\d+)"/g);
+                const errors = get(/<testsuite[^>]*errors="(\d+)"/g);
+                const skipped = get(/<testsuite[^>]*skipped="(\d+)"/g);
+                const passed = tests - failures - errors - skipped;
+                fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### Vitest Results\n\n- **Total:** ${tests}\n- **Passed:** ${passed}\n- **Failed:** ${failures}\n- **Errors:** ${errors}\n- **Skipped:** ${skipped}\n`);
+              '
+            fi
             if [ -d dist/assets ]; then
               COUNT=$(find dist/assets -type f | wc -l | tr -d ' ')
               SIZE=$(du -sh dist | cut -f1)
