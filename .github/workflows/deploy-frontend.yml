@@ -1,0 +1,248 @@
+name: Deploy Frontend (Vercel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: "Target Vercel environment (preview or production)"
+        required: true
+        type: choice
+        default: preview
+        options:
+          - preview
+          - production
+      dry_run:
+        description: "Validate build and configuration without calling Vercel deploy"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Prevent concurrent conflicting deployments to the same target environment
+  group: deploy-frontend-${{ inputs.target_environment }}
+  cancel-in-progress: false
+
+jobs:
+  verify-frontend:
+    name: Pre-Deploy Frontend Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VITE_API_URL: ""
+      VITE_ENABLE_TEST_CREDENTIALS: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies (npm ci)
+        run: npm ci --no-audit --no-fund
+
+      - name: Run frontend tests (Vitest)
+        env:
+          CI: "true"
+        run: npm test
+
+      - name: Build production bundle (npm run build)
+        run: npm run build
+
+      - name: Validate vercel.json syntax
+        run: node -e "JSON.parse(require('fs').readFileSync('vercel.json', 'utf8')); console.log('vercel.json valid');"
+
+      - name: Scan production bundle for test credentials UI
+        run: |
+          if grep -Eiq "Testing Credentials|Fill Student|Fill Officer|bca25008|tpo_bbhegde" dist/assets/*.js; then
+            echo "::error title=Test UI leak detected::Hardcoded test credential UI found in dist/assets/*.js"
+            exit 1
+          fi
+
+  deploy-preview:
+    name: Deploy Vercel Preview
+    needs: verify-frontend
+    if: inputs.target_environment == 'preview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: preview
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Dry-run summary
+        if: inputs.dry_run
+        run: |
+          echo "Dry-run mode enabled: skipping Vercel CLI deployment."
+          {
+            echo "## Frontend Preview Deploy (Dry Run)"
+            echo ""
+            echo "- **Branch:** \`${{ github.ref_name }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Pre-deploy checks:** \`passed\`"
+            echo "- **Action:** Skipped deployment (\`dry_run=true\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify required Vercel secrets
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          for var in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!var}" ]; then
+              echo "::error title=Missing secret::Repository/environment secret ${var} is not configured."
+              exit 1
+            fi
+          done
+
+      - name: Install Vercel CLI
+        if: ${{ !inputs.dry_run }}
+        run: npm install --global vercel@latest
+
+      - name: Pull Vercel preview environment & build
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          vercel pull --yes --environment=preview --token="${{ secrets.VERCEL_TOKEN }}"
+          vercel build --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Deploy prebuilt bundle to Vercel Preview
+        if: ${{ !inputs.dry_run }}
+        id: deploy
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          URL=$(vercel deploy --prebuilt --token="${{ secrets.VERCEL_TOKEN }}")
+          echo "preview_url=${URL}" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Frontend Preview Deploy"
+            echo ""
+            echo "- **Preview URL:** ${URL}"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-production:
+    name: Deploy Vercel Production
+    needs: verify-frontend
+    if: inputs.target_environment == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment:
+      name: production
+      url: https://bimba-2-0.vercel.app
+
+    steps:
+      - name: Enforce trusted production branch (main only)
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "::error title=Untrusted branch blocked::Production deployments are allowed ONLY from refs/heads/main (got ${{ github.ref }})."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Dry-run summary
+        if: inputs.dry_run
+        run: |
+          echo "Dry-run mode enabled: skipping Vercel production deployment."
+          {
+            echo "## Frontend Production Deploy (Dry Run)"
+            echo ""
+            echo "- **Branch:** \`${{ github.ref_name }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Pre-deploy checks:** \`passed\`"
+            echo "- **Action:** Skipped production deployment (\`dry_run=true\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify required Vercel secrets
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          for var in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!var}" ]; then
+              echo "::error title=Missing secret::Repository/environment secret ${var} is not configured."
+              exit 1
+            fi
+          done
+
+      - name: Install Vercel CLI
+        if: ${{ !inputs.dry_run }}
+        run: npm install --global vercel@latest
+
+      - name: Pull Vercel production settings & build
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          vercel pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
+          vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Deploy prebuilt bundle to Vercel Production
+        if: ${{ !inputs.dry_run }}
+        id: deploy
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          URL=$(vercel deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}")
+          echo "prod_url=${URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Post-deploy route smoke check
+        if: ${{ !inputs.dry_run }}
+        run: |
+          BASE_URL="https://bimba-2-0.vercel.app"
+          for route in "/" "/login" "/placement" "/admin"; do
+            CODE=$(curl -sS -o /dev/null -w "%{http_code}" "${BASE_URL}${route}")
+            echo "${route} -> HTTP ${CODE}"
+            if [ "$CODE" != "200" ]; then
+              echo "::error title=Smoke check failed::${BASE_URL}${route} returned HTTP ${CODE}"
+              exit 1
+            fi
+          done
+
+      - name: Publish production deployment summary
+        if: ${{ always() && !inputs.dry_run }}
+        run: |
+          {
+            echo "## Frontend Production Deploy Summary"
+            echo ""
+            echo "- **Branch:** \`${{ github.ref_name }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Deployment URL:** \`${{ steps.deploy.outputs.prod_url || 'N/A' }}\`"
+            echo "- **Status:** \`${{ job.status }}\`"
+            echo ""
+            echo "Rollback: see \`docs/CICD_AND_ROLLBACK.md\` (Vercel -> Deployments -> Promote previous Ready build)."
+          } >> "$GITHUB_STEP_SUMMARY"

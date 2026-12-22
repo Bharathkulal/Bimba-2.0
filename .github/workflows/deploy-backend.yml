@@ -1,0 +1,194 @@
+name: Deploy Backend (Render)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run pre-deploy checks and health validation without triggering Render deploy"
+        required: false
+        type: boolean
+        default: true
+      confirm_production:
+        description: "Set true to allow triggering the Render production deploy hook"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Prevent concurrent conflicting production backend deployments
+  group: deploy-backend-production
+  cancel-in-progress: false
+
+jobs:
+  verify-backend:
+    name: Pre-Deploy Backend Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: backend
+
+    env:
+      ENVIRONMENT: test
+      DEBUG: "False"
+      ENABLE_TEST_ACCOUNTS: "False"
+      MONGODB_URL: mongodb://127.0.0.1:27017/bimba_ai_ci_isolated
+      MONGODB_FALLBACK_URL: ""
+      DATABASE_NAME: bimba_ai_ci_isolated
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: "60"
+      CORS_ORIGINS: '["http://localhost:3000"]'
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 with pip cache
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Generate ephemeral CI JWT secret
+        run: |
+          SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))")
+          echo "::add-mask::${SECRET}"
+          echo "JWT_SECRET_KEY=${SECRET}" >> "$GITHUB_ENV"
+
+      - name: Install native libs and Unicode font for PDF/OCR packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libglib2.0-0 libgl1 libgomp1 libsm6 libxext6 fonts-dejavu-core > /dev/null
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify Python syntax (compileall)
+        run: python -m compileall -q app tests
+
+      - name: Run full backend pytest suite
+        run: pytest tests/ -q --tb=short
+
+  deploy-production:
+    name: Trigger Render Deploy & Health Gate
+    needs: verify-backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://bimba-ai-backend.onrender.com
+
+    env:
+      BACKEND_HEALTH_URL: https://bimba-ai-backend.onrender.com/api/v1/health
+      PLATFORM_STATUS_URL: https://bimba-ai-backend.onrender.com/api/platform/status
+      BACKEND_DOCS_URL: https://bimba-ai-backend.onrender.com/docs
+
+    steps:
+      - name: Dry-run health check only (no deploy triggered)
+        if: inputs.dry_run
+        run: |
+          BODY=$(curl -sS --max-time 60 "${BACKEND_HEALTH_URL}")
+          echo "Current health response: ${BODY}"
+          echo "${BODY}" | python -c "import json,sys; d=json.load(sys.stdin); print('status:', d.get('status'), 'database:', d.get('database')); assert d.get('status') == 'healthy' and d.get('database') == 'connected'"
+          {
+            echo "## Backend Production Deploy (Dry Run)"
+            echo ""
+            echo "- **Branch:** \`${{ github.ref_name }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Pre-deploy checks:** \`passed\`"
+            echo "- **Live health check:** \`healthy (Atlas connected)\`"
+            echo "- **Action:** Skipped Render deploy hook (\`dry_run=true\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce trusted production branch and explicit confirmation
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "::error title=Untrusted branch blocked::Production backend deploys are allowed ONLY from refs/heads/main (got ${{ github.ref }})."
+            exit 1
+          fi
+          if [ "${{ inputs.confirm_production }}" != "true" ]; then
+            echo "::error title=Confirmation required::Set confirm_production=true to trigger a Render production deployment."
+            exit 1
+          fi
+
+      - name: Verify RENDER_DEPLOY_HOOK_URL secret
+        if: ${{ !inputs.dry_run }}
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::error title=Missing secret::Configure RENDER_DEPLOY_HOOK_URL in the GitHub 'production' environment secrets."
+            exit 1
+          fi
+
+      - name: Trigger Render deploy hook
+        if: ${{ !inputs.dry_run }}
+        id: trigger
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          HTTP_CODE=$(curl -sS -o deploy_response.json -w "%{http_code}" -X POST "${RENDER_DEPLOY_HOOK_URL}")
+          echo "Render deploy hook returned HTTP ${HTTP_CODE}"
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "::error title=Render deploy hook failed::HTTP ${HTTP_CODE}"
+            rm -f deploy_response.json
+            exit 1
+          fi
+          DEPLOY_ID=$(python -c "import json; d=json.load(open('deploy_response.json')); print(d.get('deploy', {}).get('id', 'triggered'))" 2>/dev/null || echo "triggered")
+          echo "deploy_id=${DEPLOY_ID}" >> "$GITHUB_OUTPUT"
+          rm -f deploy_response.json
+
+      - name: Wait for Render deployment & verify health gate
+        if: ${{ !inputs.dry_run }}
+        id: health
+        run: |
+          echo "Waiting 45s for Render to start building..."
+          sleep 45
+          OK="false"
+          for i in $(seq 1 18); do
+            RESP=$(curl -sS --max-time 25 -w "\n%{http_code}" "${BACKEND_HEALTH_URL}" || true)
+            CODE=$(echo "$RESP" | tail -n1)
+            BODY=$(echo "$RESP" | sed '$d')
+            echo "Attempt ${i}/18 -> HTTP ${CODE}: ${BODY}"
+            if [ "$CODE" = "200" ] && echo "$BODY" | python -c "import json,sys; d=json.load(sys.stdin); assert d.get('status')=='healthy' and d.get('database')=='connected'" 2>/dev/null; then
+              OK="true"
+              break
+            fi
+            sleep 15
+          done
+          if [ "$OK" != "true" ]; then
+            echo "::error title=Health check failed::Backend did not report healthy + Atlas connected within timeout."
+            exit 1
+          fi
+
+          STATUS_CODE=$(curl -sS -o /dev/null -w "%{http_code}" "${PLATFORM_STATUS_URL}")
+          echo "/api/platform/status -> HTTP ${STATUS_CODE}"
+          if [ "$STATUS_CODE" != "200" ]; then
+            echo "::error title=Platform status failed::Expected HTTP 200, got ${STATUS_CODE}"
+            exit 1
+          fi
+
+      - name: Publish backend deployment summary
+        if: ${{ always() && !inputs.dry_run }}
+        run: |
+          {
+            echo "## Backend Production Deploy Summary"
+            echo ""
+            echo "- **Branch:** \`${{ github.ref_name }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Render Deploy ID:** \`${{ steps.trigger.outputs.deploy_id || 'N/A' }}\`"
+            echo "- **Overall Status:** \`${{ job.status }}\`"
+            echo "- **Health Check URL:** \`${BACKEND_HEALTH_URL}\`"
+            echo ""
+            echo "Rollback: see \`docs/CICD_AND_ROLLBACK.md\` (Render -> Deploys -> Rollback to previous Live deploy)."
+          } >> "$GITHUB_STEP_SUMMARY"
