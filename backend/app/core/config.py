@@ -55,7 +55,16 @@ class Settings(BaseSettings):
     @classmethod
     def parse_cors(cls, v):
         if isinstance(v, str):
-            return json.loads(v)
+            raw = v.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+            else:
+                parsed = [item.strip() for item in raw.split(",") if item.strip()]
+            return [str(item).strip().rstrip("/") for item in parsed if str(item).strip()]
+        if isinstance(v, list):
+            return [str(item).strip().rstrip("/") for item in v if str(item).strip()]
         return v
 
     model_config = {

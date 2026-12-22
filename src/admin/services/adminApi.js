@@ -3,7 +3,7 @@
  * ------------------------------
  * Authenticated API client for the Bimba AI Admin Portal (`/api/admin/dashboard/*`).
  */
-import { API_BASE_URL, clearSession, getAuthToken } from '../../config/authConfig';
+import { API_BASE_URL, clearSession, getAuthToken, getUnreachableBackendMessage } from '../../config/authConfig';
 
 export class AdminApiError extends Error {
   constructor(message, status = 0) {
@@ -32,10 +32,7 @@ async function adminRequest(path, options = {}) {
       headers,
     });
   } catch {
-    throw new AdminApiError(
-      'Cannot reach Bimba AI backend server. Ensure FastAPI is running on port 8000.',
-      0
-    );
+    throw new AdminApiError(getUnreachableBackendMessage(), 0);
   }
 
   if (res.status === 401) {

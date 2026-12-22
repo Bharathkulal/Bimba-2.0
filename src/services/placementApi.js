@@ -3,7 +3,7 @@
  * ----------------------------
  * Authenticated API client for the Placement Officer Portal (`/api/placement/*`).
  */
-import { API_BASE_URL, clearSession, getAuthToken } from '../config/authConfig';
+import { API_BASE_URL, clearSession, getAuthToken, getUnreachableBackendMessage } from '../config/authConfig';
 import { ApiError } from './resumeApi';
 
 async function placementRequest(path, options = {}) {
@@ -25,10 +25,7 @@ async function placementRequest(path, options = {}) {
       headers,
     });
   } catch {
-    throw new ApiError(
-      'Cannot reach Bimba AI backend server. Ensure FastAPI is running on port 8000.',
-      0
-    );
+    throw new ApiError(getUnreachableBackendMessage(), 0);
   }
 
   if (res.status === 401) {

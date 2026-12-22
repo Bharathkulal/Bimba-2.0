@@ -4,7 +4,7 @@
  * Authenticated API client for all Resume Management, Builder, Upload/Parse,
  * AI Assistant, Python ATS Analysis, Skill Gap/Job Matching, and PDF Export endpoints.
  */
-import { API_BASE_URL, clearSession, getAuthToken } from '../config/authConfig';
+import { API_BASE_URL, clearSession, getAuthToken, getUnreachableBackendMessage } from '../config/authConfig';
 
 export class ApiError extends Error {
   constructor(message, status, detail = null) {
@@ -33,10 +33,7 @@ async function request(path, options = {}) {
       headers,
     });
   } catch {
-    throw new ApiError(
-      'Unable to reach backend API server. Verify FastAPI is running on port 8000.',
-      0
-    );
+    throw new ApiError(getUnreachableBackendMessage(), 0);
   }
 
   if (res.status === 401) {

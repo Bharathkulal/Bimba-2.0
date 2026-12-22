@@ -15,7 +15,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
 from app.db import mongodb as mongodb_module
-from app.db.mongodb import connect_to_mongo, close_mongo_connection, get_database
+from app.db.mongodb import connect_to_mongo, close_mongo_connection, ensure_connected, get_database
 from app.db.indexes import create_indexes
 from app.api.v1.router import api_router
 from app.api.v1.endpoints.admin import router as admin_router
@@ -82,14 +82,20 @@ app = FastAPI(
 
 # ── CORS Middleware Configuration ──
 # Allows requests from Vite development servers and production domains
-origins = [
+_default_origins = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
     "http://localhost:3001",
     "http://127.0.0.1:3001",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
-] + settings.CORS_ORIGINS
+    "https://bimba-2-0.vercel.app",
+]
+origins = list(dict.fromkeys([
+    o.strip().rstrip("/")
+    for o in (_default_origins + list(settings.CORS_ORIGINS))
+    if o and o.strip()
+]))
 
 app.add_middleware(
     CORSMiddleware,
@@ -142,18 +148,31 @@ def _has_real_key(val: str) -> bool:
 
 @app.get("/health", tags=["System"])
 @app.get("/api/v1/health", tags=["System"])
-async def health_check(db: AsyncIOMotorDatabase = Depends(get_database)):
+async def health_check(request: Request):
     """Health check endpoint verifying database ping connectivity and service readiness (booleans only)."""
-    try:
-        await db.command("ping")
-        db_status = "connected"
-    except Exception:
-        db_status = "unreachable"
+    override = request.app.dependency_overrides.get(get_database)
+    db = override() if override is not None else mongodb_module._db
 
-    return {
+    if db is None and override is None:
+        await ensure_connected()
+        db = mongodb_module._db
+
+    db_status = "unreachable"
+    db_error = mongodb_module._last_error_code or ""
+    if db is not None:
+        try:
+            await db.command("ping")
+            db_status = "connected"
+            db_error = ""
+        except Exception as exc:
+            db_status = "unreachable"
+            db_error = mongodb_module._classify_mongo_error(exc)
+
+    payload = {
         "status": "healthy" if db_status == "connected" else "degraded",
         "database": db_status,
         "database_name": settings.DATABASE_NAME,
+        "database_source": mongodb_module._active_source if override is None else "override",
         "services": {
             "ai_gemini": _has_real_key(settings.GEMINI_API_KEY),
             "ai_groq": _has_real_key(settings.GROQ_API_KEY),
@@ -163,6 +182,9 @@ async def health_check(db: AsyncIOMotorDatabase = Depends(get_database)):
             "jobs_adzuna": _has_real_key(settings.ADZUNA_APP_ID) and _has_real_key(settings.ADZUNA_APP_KEY),
         },
     }
+    if db_error:
+        payload["database_error"] = db_error
+    return payload
 
 
 # ── Mount API v1 Routers & Direct Placement / Applications Routers ──

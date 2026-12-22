@@ -10,6 +10,13 @@
 const SESSION_KEY = 'bimba_auth_session';
 export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
+export function getUnreachableBackendMessage() {
+  if (API_BASE_URL) {
+    return 'Cannot reach Bimba AI backend server. Please wait a few seconds (server may be waking up) and try again.';
+  }
+  return 'Cannot reach Bimba AI backend server. Ensure FastAPI is running on port 8000.';
+}
+
 async function parseErrorResponse(res, fallbackMsg) {
   try {
     const data = await res.json();
@@ -69,12 +76,13 @@ export async function loginWithBackend(identifier, password) {
       body: JSON.stringify(payload),
     });
   } catch {
-    throw new Error('Cannot reach Bimba AI backend server. Ensure FastAPI is running on port 8000.');
+    throw new Error(getUnreachableBackendMessage());
   }
 
   if (!res.ok) {
     if (res.status >= 500) {
-      throw new Error('Backend server or MongoDB connection error. Verify FastAPI and Atlas connection.');
+      const detail = await parseErrorResponse(res, '');
+      throw new Error(detail || 'Backend server or MongoDB connection error. Verify FastAPI and Atlas connection.');
     }
     const msg = await parseErrorResponse(res, 'Incorrect email or password.');
     throw new Error(msg);
@@ -119,12 +127,13 @@ export async function registerWithBackend(fullName, email, password) {
       }),
     });
   } catch {
-    throw new Error('Cannot reach Bimba AI backend server. Ensure FastAPI is running on port 8000.');
+    throw new Error(getUnreachableBackendMessage());
   }
 
   if (!res.ok) {
     if (res.status >= 500) {
-      throw new Error('Backend server or MongoDB connection error. Verify FastAPI and Atlas connection.');
+      const detail = await parseErrorResponse(res, '');
+      throw new Error(detail || 'Backend server or MongoDB connection error. Verify FastAPI and Atlas connection.');
     }
     const msg = await parseErrorResponse(res, 'Registration failed. Please verify your details.');
     throw new Error(msg);

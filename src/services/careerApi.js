@@ -3,7 +3,7 @@
  * -------------------------
  * Authenticated API client for Dashboard, AI Career Assistant, Jobs & Internships, and Profile.
  */
-import { API_BASE_URL, clearSession, getAuthToken } from '../config/authConfig';
+import { API_BASE_URL, clearSession, getAuthToken, getUnreachableBackendMessage } from '../config/authConfig';
 import { ApiError } from './resumeApi';
 
 async function careerRequest(path, options = {}) {
@@ -25,10 +25,7 @@ async function careerRequest(path, options = {}) {
       headers,
     });
   } catch {
-    throw new ApiError(
-      'Cannot reach Bimba AI backend server. Ensure FastAPI is running on port 8000.',
-      0
-    );
+    throw new ApiError(getUnreachableBackendMessage(), 0);
   }
 
   if (res.status === 401) {
