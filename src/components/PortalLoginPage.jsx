@@ -23,7 +23,7 @@ const PORTAL_META = {
     title: 'Placement Cell Sign In',
     subtitle: 'Manage drives, companies, student eligibility, interviews, and campus analytics.',
     identifierLabel: 'Officer Email or Username',
-    identifierPlaceholder: 'tpo@college.edu or tpo_bbhegde',
+    identifierPlaceholder: 'officer@college.edu',
     submitLabel: 'Sign In to Placement Portal',
     icon: GraduationCap,
     highlights: [

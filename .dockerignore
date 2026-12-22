@@ -1,0 +1,28 @@
+# Ignore version control and editor artifacts
+.git
+.gitignore
+.gitattributes
+.github
+.vscode
+.idea
+
+# Ignore dependencies and local build artifacts
+node_modules
+dist
+build
+coverage
+
+# Ignore secrets and local environment files
+.env
+.env.*
+!.env.example
+
+# Ignore backend directory (built via backend/Dockerfile)
+backend
+
+# Ignore documentation, reports, and logs
+*.md
+*.log
+npm-debug.log*
+.pytest_cache
+legacy_index.html

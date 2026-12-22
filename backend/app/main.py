@@ -59,8 +59,15 @@ async def lifespan(app: FastAPI):
         await connect_to_mongo()
         if mongodb_module._db is not None:
             await create_indexes(mongodb_module._db)
-            await ensure_test_user_account(mongodb_module._db)
-            await ensure_test_placement_officer_account(mongodb_module._db)
+            if settings.test_accounts_enabled:
+                await ensure_test_user_account(mongodb_module._db)
+                await ensure_test_placement_officer_account(mongodb_module._db)
+            else:
+                logger.info(
+                    "Test account auto-seeding disabled (ENVIRONMENT=%s, ENABLE_TEST_ACCOUNTS=%s).",
+                    settings.ENVIRONMENT,
+                    settings.ENABLE_TEST_ACCOUNTS,
+                )
     except Exception as exc:
         logger.error("⚠️ Startup database connection warning: %s", exc)
         logger.warning("Backend started with database offline. Please verify MONGODB_URL in backend/.env.")
@@ -71,12 +78,14 @@ async def lifespan(app: FastAPI):
     await close_mongo_connection()
 
 
+_enable_docs = settings.api_docs_enabled
 app = FastAPI(
     title="BIMBA AI API",
     description="AI-Powered Career Architecture, Resume Engineering & Placement Automation Platform API",
     version="2.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if _enable_docs else None,
+    redoc_url="/redoc" if _enable_docs else None,
+    openapi_url="/openapi.json" if _enable_docs else None,
     lifespan=lifespan,
 )
 

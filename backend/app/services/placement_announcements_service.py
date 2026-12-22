@@ -31,6 +31,7 @@ from bson import ObjectId
 from fastapi import HTTPException, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.core.config import settings
 from app.schemas.placement_announcements import (
     ANNOUNCEMENT_PRIORITIES,
     PREDEFINED_ANNOUNCEMENT_CATEGORIES,
@@ -274,13 +275,13 @@ def _send_optional_email_batch(
     recipient_emails: List[str],
 ) -> None:
     """Send announcement notification via SMTP ONLY if SMTP env variables are configured."""
-    smtp_host = (os.getenv("SMTP_HOST") or "").strip()
-    smtp_user = (os.getenv("SMTP_USER") or "").strip()
-    smtp_pass = (os.getenv("SMTP_PASS") or "").strip()
+    smtp_host = (settings.SMTP_HOST or "").strip()
+    smtp_user = (settings.SMTP_USER or "").strip()
+    smtp_pass = (settings.SMTP_PASS or "").strip()
     if not smtp_host or not smtp_user or not recipient_emails:
         return
     try:
-        smtp_port = int(os.getenv("SMTP_PORT") or "587")
+        smtp_port = int(settings.SMTP_PORT or 587)
         with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as srv:
             srv.starttls()
             if smtp_pass:

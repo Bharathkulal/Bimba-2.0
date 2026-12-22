@@ -1,0 +1,29 @@
+# Ignore Python caches and virtual environments
+__pycache__
+*.py[cod]
+*$py.class
+*.so
+.venv
+venv
+env
+ENV
+.pytest_cache
+
+# Ignore secrets and local env files
+.env
+.env.*
+!.env.example
+
+# Ignore tests, local generated docs, and helper scripts
+tests
+generated_docs
+test_db.py
+pyrefly.toml
+pyrightconfig.json
+
+# Ignore docs and VCS files
+*.md
+.git
+.gitignore
+.vscode
+.idea

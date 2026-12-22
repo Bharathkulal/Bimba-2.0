@@ -289,7 +289,7 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
                           if (errorMessage) setErrorMessage('');
                         }}
                         placeholder={
-                          mode === 'register' ? 'student@college.edu' : 'bca25008 or student@college.edu'
+                          mode === 'register' ? 'student@college.edu' : 'username or student@college.edu'
                         }
                         required
                         className="w-full bg-[#0B0B0B] border border-[#292929] focus:border-[#D9B43F] focus:ring-1 focus:ring-[#D9B43F]/40 text-white placeholder-[#555555] text-sm rounded-xl pl-10 pr-4 py-3 transition-all duration-200 outline-none"
@@ -368,7 +368,9 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
                   </button>
                 </form>
 
-                {mode === 'login' && (
+                {mode === 'login' &&
+                  import.meta.env.DEV &&
+                  import.meta.env.VITE_ENABLE_TEST_CREDENTIALS === 'true' && (
                   <div className="mt-4 p-3 rounded-xl bg-[#161616] border border-[#D9B43F]/30 space-y-2 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">

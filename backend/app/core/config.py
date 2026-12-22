@@ -14,10 +14,36 @@ _BACKEND_ENV = Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
-    # ── App ──────────────────────────────────────────────
+    # ── App & Environment ────────────────────────────────
     APP_NAME: str = "BIMBA AI"
-    DEBUG: bool = True
+    ENVIRONMENT: str = "production"  # development | staging | production | test
+    DEBUG: bool = False
+    ENABLE_TEST_ACCOUNTS: bool = False
     PORT: int = 8000
+
+    # ── Optional SMTP Email Notifications ────────────────
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASS: str = ""
+
+    @field_validator("ENVIRONMENT", mode="before")
+    @classmethod
+    def normalize_environment(cls, v):
+        cleaned = str(v or "production").strip().lower()
+        return cleaned if cleaned else "production"
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT in {"production", "prod"}
+
+    @property
+    def api_docs_enabled(self) -> bool:
+        return (not self.is_production) and bool(self.DEBUG)
+
+    @property
+    def test_accounts_enabled(self) -> bool:
+        return (not self.is_production) and bool(self.ENABLE_TEST_ACCOUNTS)
 
     # ── MongoDB ──────────────────────────────────────────
     MONGODB_URL: str
