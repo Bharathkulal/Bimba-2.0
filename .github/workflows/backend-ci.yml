@@ -67,10 +67,10 @@ jobs:
           echo "::add-mask::${SECRET}"
           echo "JWT_SECRET_KEY=${SECRET}" >> "$GITHUB_ENV"
 
-      - name: Install native libs for PDF/OCR packages
+      - name: Install native libs and Unicode font for PDF/OCR packages
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libglib2.0-0 libgl1 libgomp1 libsm6 libxext6 > /dev/null
+          sudo apt-get install -y -qq --no-install-recommends libglib2.0-0 libgl1 libgomp1 libsm6 libxext6 fonts-dejavu-core > /dev/null
 
       - name: Install backend dependencies
         id: install

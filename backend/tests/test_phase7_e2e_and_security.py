@@ -11,6 +11,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 from unittest.mock import AsyncMock, patch
 
 import docx
@@ -73,10 +74,21 @@ async def _register_and_login(client: AsyncClient, name: str, email: str, passwo
     return login.json()["access_token"]
 
 
-def _build_realistic_pdf() -> bytes:
+def _find_unicode_font() -> Optional[Path]:
+    for candidate in (
+        Path("C:/Windows/Fonts/segoeui.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+    ):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _build_realistic_pdf() -> tuple[bytes, str]:
     doc = fitz.open()
-    unicode_font_path = Path("C:/Windows/Fonts/segoeui.ttf")
-    use_ttf = unicode_font_path.exists()
+    unicode_font_path = _find_unicode_font()
+    use_ttf = unicode_font_path is not None
     page1 = doc.new_page()
     if use_ttf:
         page1.insert_font(fontname="F0", fontfile=str(unicode_font_path))
@@ -106,7 +118,7 @@ def _build_realistic_pdf() -> bytes:
         fontsize=10.5,
         fontname=fname,
     )
-    return doc.tobytes()
+    return doc.tobytes(), currency_val
 
 
 @pytest.mark.asyncio
@@ -210,7 +222,7 @@ async def test_phase7_complete_e2e_user_journey_phases_1_to_6(e2e_env):
     headers = {"Authorization": f"Bearer {token}"}
 
     # Phase 1: Upload & Complete Extraction of 2-page PDF with Unicode '₹'
-    pdf_bytes = _build_realistic_pdf()
+    pdf_bytes, expected_currency = _build_realistic_pdf()
     with patch(
         "app.api.v1.endpoints.resumes.upload_resume_asset",
         return_value={"url": "https://res.cloudinary.com/demo/raw/upload/kavya_cv.pdf", "public_id": "bimba/kavya"},
@@ -223,7 +235,7 @@ async def test_phase7_complete_e2e_user_journey_phases_1_to_6(e2e_env):
     assert extract_resp.status_code == 200, extract_resp.text
     ex = extract_resp.json()
     assert ex["page_count"] == 2
-    assert "₹45,000" in ex["original_text"]
+    assert expected_currency in ex["original_text"]
 
     confirm_resp = await client.post(
         "/api/v1/resumes/extract/confirm",
