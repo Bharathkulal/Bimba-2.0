@@ -1,0 +1,164 @@
+name: Backend CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - "ci/**"
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-ci.yml"
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-backend:
+    name: Syntax & Tests (FastAPI / Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: backend
+
+    env:
+      # Safe CI-only environment — never connects to production MongoDB Atlas
+      ENVIRONMENT: test
+      DEBUG: "False"
+      ENABLE_TEST_ACCOUNTS: "False"
+      MONGODB_URL: mongodb://127.0.0.1:27017/bimba_ai_ci_isolated
+      MONGODB_FALLBACK_URL: ""
+      DATABASE_NAME: bimba_ai_ci_isolated
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: "60"
+      CORS_ORIGINS: '["http://localhost:3000"]'
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python (matches backend/.python-version) with pip cache
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: backend/.python-version
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Generate ephemeral CI JWT secret
+        id: jwt_secret
+        run: |
+          SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))")
+          echo "::add-mask::${SECRET}"
+          echo "JWT_SECRET_KEY=${SECRET}" >> "$GITHUB_ENV"
+
+      - name: Install native libs for PDF/OCR packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libglib2.0-0 libgl1 libgomp1 libsm6 libxext6 > /dev/null
+
+      - name: Install backend dependencies
+        id: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify Python syntax (compileall)
+        id: compile
+        run: python -m compileall -q app tests
+
+      - name: Verify production security defaults
+        id: sec_defaults
+        run: |
+          python - <<'PY'
+          import os
+          env_jwt = os.environ["JWT_SECRET_KEY"]
+          for k in ("ENVIRONMENT", "DEBUG", "ENABLE_TEST_ACCOUNTS"):
+              os.environ.pop(k, None)
+          from app.core.config import Settings
+          s = Settings(
+              _env_file=None,
+              MONGODB_URL="mongodb://127.0.0.1:27017/unused",
+              JWT_SECRET_KEY=env_jwt,
+          )
+          assert s.ENVIRONMENT == "production"
+          assert s.DEBUG is False
+          assert s.ENABLE_TEST_ACCOUNTS is False
+          assert s.api_docs_enabled is False
+          assert s.test_accounts_enabled is False
+          print("Production default safety assertions passed.")
+          PY
+
+      - name: Run pytest suite
+        id: pytest
+        run: pytest tests/ -q --tb=short --junitxml=pytest-report.xml
+
+      - name: Upload pytest JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-pytest-report-${{ github.sha }}
+          path: backend/pytest-report.xml
+          retention-days: 7
+
+      - name: Publish Backend CI summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          lines = [
+              "## Backend CI Summary",
+              "",
+              "| Check | Status |",
+              "|---|---|",
+              "| Install dependencies (`pip install -r requirements.txt`) | `${{ steps.install.outcome }}` |",
+              "| Syntax check (`compileall`) | `${{ steps.compile.outcome }}` |",
+              "| Production security defaults | `${{ steps.sec_defaults.outcome }}` |",
+              "| Test suite (`pytest tests/`) | `${{ steps.pytest.outcome }}` |",
+              "",
+          ]
+
+          report_path = Path("pytest-report.xml")
+          if report_path.exists():
+              root = ET.parse(report_path).getroot()
+              suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+              tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
+              failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+              errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+              skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+              elapsed = sum(float(s.attrib.get("time", 0.0)) for s in suites)
+              passed = tests - failures - errors - skipped
+              lines += [
+                  "### Pytest Results",
+                  "",
+                  f"- **Total:** {tests}",
+                  f"- **Passed:** {passed}",
+                  f"- **Failed:** {failures}",
+                  f"- **Errors:** {errors}",
+                  f"- **Skipped:** {skipped}",
+                  f"- **Duration:** {elapsed:.2f}s",
+                  "",
+                  "> Isolated CI environment: no production MongoDB Atlas or external API credentials were provided.",
+              ]
+          with summary.open("a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n")
+          PY

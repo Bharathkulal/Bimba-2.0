@@ -1,0 +1,125 @@
+name: Frontend CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - "ci/**"
+    paths:
+      - "src/**"
+      - "public/**"
+      - "index.html"
+      - "vite.config.js"
+      - "package.json"
+      - "package-lock.json"
+      - "vercel.json"
+      - ".github/workflows/frontend-ci.yml"
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - "src/**"
+      - "public/**"
+      - "index.html"
+      - "vite.config.js"
+      - "package.json"
+      - "package-lock.json"
+      - "vercel.json"
+      - ".github/workflows/frontend-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    name: Build & Verify Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      VITE_API_URL: ""
+      VITE_ENABLE_TEST_CREDENTIALS: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies (npm ci)
+        id: install
+        run: npm ci --no-audit --no-fund
+
+      - name: Run lint (if configured in package.json)
+        id: lint
+        run: |
+          HAS_LINT=$(node -e "const p = require('./package.json'); console.log(Boolean(p.scripts && p.scripts.lint));")
+          if [ "$HAS_LINT" = "true" ]; then
+            echo "lint_status=ran" >> "$GITHUB_OUTPUT"
+            npm run lint
+          else
+            echo "::notice title=Lint not configured::No 'lint' script exists in package.json. Skipping without failing."
+            echo "lint_status=not_configured" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build production bundle (npm run build)
+        id: build
+        run: npm run build
+
+      - name: Verify vercel.json syntax
+        id: vercel_cfg
+        run: node -e "JSON.parse(require('fs').readFileSync('vercel.json', 'utf8')); console.log('vercel.json is valid JSON');"
+
+      - name: Scan production bundle for test credentials UI
+        id: bundle_scan
+        run: |
+          if grep -Eiq "Testing Credentials|Fill Student|Fill Officer|bca25008|tpo_bbhegde" dist/assets/*.js; then
+            echo "::error title=Test UI leak detected::Found hardcoded test credential UI strings in dist/assets/*.js"
+            exit 1
+          fi
+          echo "Production bundle test-UI scan passed (0 matches)."
+
+      - name: Upload dist artifact
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist-${{ github.sha }}
+          path: dist/
+          retention-days: 7
+
+      - name: Publish Frontend CI summary
+        if: always()
+        run: |
+          {
+            echo "## Frontend CI Summary"
+            echo ""
+            echo "| Check | Status |"
+            echo "|---|---|"
+            echo "| Install (\`npm ci\`) | \`${{ steps.install.outcome }}\` |"
+            if [ "${{ steps.lint.outputs.lint_status }}" = "not_configured" ]; then
+              echo "| Lint | \`not configured (no lint script in package.json)\` |"
+            else
+              echo "| Lint (\`npm run lint\`) | \`${{ steps.lint.outcome }}\` |"
+            fi
+            echo "| Build (\`npm run build\`) | \`${{ steps.build.outcome }}\` |"
+            echo "| \`vercel.json\` validation | \`${{ steps.vercel_cfg.outcome }}\` |"
+            echo "| Production bundle credential scan | \`${{ steps.bundle_scan.outcome }}\` |"
+            if [ -d dist/assets ]; then
+              COUNT=$(find dist/assets -type f | wc -l | tr -d ' ')
+              SIZE=$(du -sh dist | cut -f1)
+              echo ""
+              echo "- **Bundle output:** \`${COUNT}\` asset files (\`${SIZE}\` total in \`dist/\`)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
