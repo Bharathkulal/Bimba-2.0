@@ -15,6 +15,7 @@ import { isAdminUser, renderAdminRoutes } from './admin/routes/AdminRoutes';
 
 const LandingPage = lazy(() => import('./LandingPage'));
 const LoginPage = lazy(() => import('./components/LoginPage'));
+const PortalLoginPage = lazy(() => import('./components/PortalLoginPage'));
 const HomePage = lazy(() => import('./pages/HomePage'));
 const ResumePage = lazy(() => import('./pages/ResumePage'));
 const JobsPage = lazy(() => import('./pages/JobsPage'));
@@ -89,7 +90,7 @@ function StudentProtectedShell({ currentUser, onNavigate, onLogout, children }) 
 function PlacementProtectedOutlet({ currentUser, onLogout }) {
   const location = useLocation();
   if (!currentUser) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+    return <Navigate to="/placement" replace state={{ from: location.pathname }} />;
   }
   if (!isPlacementOfficerUser(currentUser)) {
     return <Navigate to="/home" replace />;
@@ -98,7 +99,10 @@ function PlacementProtectedOutlet({ currentUser, onLogout }) {
 }
 
 function AppRoutesShell() {
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => {
+    const p = window.location.pathname;
+    return !(p.startsWith('/placement') || p.startsWith('/admin'));
+  });
   const [session, setSession] = useState(() => getSession());
   const currentUser = session?.user || null;
   const navigate = useNavigate();
@@ -121,7 +125,20 @@ function AppRoutesShell() {
     }
   };
 
-  const handleLogout = () => {
+  const handlePlacementLoginSuccess = () => {
+    const freshSession = getSession();
+    setSession(freshSession);
+    navigateTo('/placement/dashboard');
+  };
+
+  const handleAdminLoginSuccess = () => {
+    const freshSession = getSession();
+    setSession(freshSession);
+    navigateTo('/admin/dashboard');
+  };
+
+  const handleLogout = (redirectTo = '/') => {
+    const safeTarget = typeof redirectTo === 'string' ? redirectTo : '/';
     const token = getAuthToken();
     if (token) {
       fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
@@ -131,7 +148,7 @@ function AppRoutesShell() {
     }
     clearSession();
     setSession(null);
-    navigateTo('/');
+    navigateTo(safeTarget);
   };
 
   return (
@@ -316,40 +333,56 @@ function AppRoutesShell() {
             }
           />
 
-          {/* Placement Officer Portal (Nested React Router Routes under /placement) */}
-          <Route
-            path="/placement"
-            element={
-              <PlacementProtectedOutlet currentUser={currentUser} onLogout={handleLogout} />
-            }
-          >
-            <Route index element={<Navigate to="/placement/dashboard" replace />} />
-            <Route path="dashboard" element={<PlacementDashboardPage />} />
-            <Route path="profile" element={<PlacementProfilePage />} />
-            <Route path="settings" element={<PlacementSettingsPage />} />
+          {/* Placement Officer Login Entry & Protected Portal */}
+          <Route path="/placement">
+            <Route
+              index
+              element={
+                isPlacementOfficerUser(currentUser) ? (
+                  <Navigate to="/placement/dashboard" replace />
+                ) : (
+                  <PortalLoginPage
+                    portal="placement"
+                    onLoginSuccess={handlePlacementLoginSuccess}
+                  />
+                )
+              }
+            />
+            <Route
+              element={
+                <PlacementProtectedOutlet
+                  currentUser={currentUser}
+                  onLogout={() => handleLogout('/placement')}
+                />
+              }
+            >
+              <Route path="dashboard" element={<PlacementDashboardPage />} />
+              <Route path="profile" element={<PlacementProfilePage />} />
+              <Route path="settings" element={<PlacementSettingsPage />} />
 
-            <Route path="students" element={<PlacementStudentsPage />} />
-            <Route path="students/:studentId" element={<PlacementStudentDetailPage />} />
-            <Route path="eligibility" element={<PlacementComingSoonPage title="Eligibility" />} />
-            <Route path="companies" element={<PlacementCompaniesPage />} />
-            <Route path="companies/:companyId" element={<PlacementCompanyDetailPage />} />
-            <Route path="opportunities" element={<PlacementOpportunitiesPage />} />
-            <Route path="opportunities/:opportunityId" element={<PlacementOpportunityDetailPage />} />
-            <Route path="drives" element={<PlacementDrivesPage />} />
-            <Route path="drives/:driveId" element={<PlacementDriveDetailPage />} />
-            <Route path="interviews" element={<PlacementInterviewsPage />} />
-            <Route path="interviews/:interviewId" element={<PlacementInterviewDetailPage />} />
-            <Route path="applications" element={<PlacementComingSoonPage title="Applications" />} />
-            <Route path="shortlisting" element={<PlacementComingSoonPage title="Shortlisting" />} />
-            <Route path="results" element={<PlacementComingSoonPage title="Results" />} />
-            <Route path="analytics" element={<PlacementAnalyticsPage defaultTab="overview" />} />
-            <Route path="reports" element={<PlacementAnalyticsPage defaultTab="reports" />} />
-            <Route path="announcements" element={<PlacementAnnouncementsPage />} />
-            <Route path="announcements/:announcementId" element={<PlacementAnnouncementDetailPage />} />
+              <Route path="students" element={<PlacementStudentsPage />} />
+              <Route path="students/:studentId" element={<PlacementStudentDetailPage />} />
+              <Route path="eligibility" element={<PlacementComingSoonPage title="Eligibility" />} />
+              <Route path="companies" element={<PlacementCompaniesPage />} />
+              <Route path="companies/:companyId" element={<PlacementCompanyDetailPage />} />
+              <Route path="opportunities" element={<PlacementOpportunitiesPage />} />
+              <Route path="opportunities/:opportunityId" element={<PlacementOpportunityDetailPage />} />
+              <Route path="drives" element={<PlacementDrivesPage />} />
+              <Route path="drives/:driveId" element={<PlacementDriveDetailPage />} />
+              <Route path="interviews" element={<PlacementInterviewsPage />} />
+              <Route path="interviews/:interviewId" element={<PlacementInterviewDetailPage />} />
+              <Route path="applications" element={<PlacementComingSoonPage title="Applications" />} />
+              <Route path="shortlisting" element={<PlacementComingSoonPage title="Shortlisting" />} />
+              <Route path="results" element={<PlacementComingSoonPage title="Results" />} />
+              <Route path="analytics" element={<PlacementAnalyticsPage defaultTab="overview" />} />
+              <Route path="reports" element={<PlacementAnalyticsPage defaultTab="reports" />} />
+              <Route path="announcements" element={<PlacementAnnouncementsPage />} />
+              <Route path="announcements/:announcementId" element={<PlacementAnnouncementDetailPage />} />
+            </Route>
           </Route>
 
-          {/* Admin Portal (Nested React Router Routes under /admin) */}
-          {renderAdminRoutes(currentUser, handleLogout)}
+          {/* Admin Portal (Dedicated Login at /admin & Protected Routes under /admin/*) */}
+          {renderAdminRoutes(currentUser, () => handleLogout('/admin'), handleAdminLoginSuccess)}
 
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

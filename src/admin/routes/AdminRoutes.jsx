@@ -12,6 +12,7 @@ const ActivityLogs = lazy(() => import('../pages/ActivityLogs'));
 const AdminSettings = lazy(() => import('../pages/Settings'));
 const AdminSecurity = lazy(() => import('../pages/Security'));
 const AdminNotFoundPage = lazy(() => import('../pages/AdminNotFoundPage'));
+const PortalLoginPage = lazy(() => import('../../components/PortalLoginPage'));
 
 export function isAdminUser(user) {
   if (!user) return false;
@@ -24,7 +25,7 @@ export function isAdminUser(user) {
 export function AdminProtectedOutlet({ currentUser, onLogout }) {
   const location = useLocation();
   if (!currentUser) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+    return <Navigate to="/admin" replace state={{ from: location.pathname }} />;
   }
   if (!isAdminUser(currentUser)) {
     const role = String(currentUser.rawRole || currentUser.role || '').toLowerCase();
@@ -36,25 +37,35 @@ export function AdminProtectedOutlet({ currentUser, onLogout }) {
   return <AdminLayout user={currentUser} onLogout={onLogout} />;
 }
 
-export function renderAdminRoutes(currentUser, onLogout) {
+export function renderAdminRoutes(currentUser, onLogout, onAdminLoginSuccess) {
   return (
-    <Route
-      path="/admin"
-      element={<AdminProtectedOutlet currentUser={currentUser} onLogout={onLogout} />}
-    >
-      <Route index element={<Navigate to="/admin/dashboard" replace />} />
-      <Route path="dashboard" element={<AdminDashboard />} />
-      <Route path="users" element={<UserManagement />} />
-      <Route path="placement" element={<PlacementManagement />} />
-      <Route path="placements" element={<Navigate to="/admin/placement" replace />} />
-      <Route path="resumes" element={<ResumeManagement />} />
-      <Route path="ai" element={<AIManagement />} />
-      <Route path="ai-management" element={<AIManagement />} />
-      <Route path="analytics" element={<ReportsAnalytics />} />
-      <Route path="activity-logs" element={<ActivityLogs />} />
-      <Route path="security" element={<AdminSecurity />} />
-      <Route path="settings" element={<AdminSettings />} />
-      <Route path="*" element={<AdminNotFoundPage />} />
+    <Route path="/admin">
+      <Route
+        index
+        element={
+          isAdminUser(currentUser) ? (
+            <Navigate to="/admin/dashboard" replace />
+          ) : (
+            <PortalLoginPage portal="admin" onLoginSuccess={onAdminLoginSuccess} />
+          )
+        }
+      />
+      <Route
+        element={<AdminProtectedOutlet currentUser={currentUser} onLogout={onLogout} />}
+      >
+        <Route path="dashboard" element={<AdminDashboard />} />
+        <Route path="users" element={<UserManagement />} />
+        <Route path="placement" element={<PlacementManagement />} />
+        <Route path="placements" element={<Navigate to="/admin/placement" replace />} />
+        <Route path="resumes" element={<ResumeManagement />} />
+        <Route path="ai" element={<AIManagement />} />
+        <Route path="ai-management" element={<AIManagement />} />
+        <Route path="analytics" element={<ReportsAnalytics />} />
+        <Route path="activity-logs" element={<ActivityLogs />} />
+        <Route path="security" element={<AdminSecurity />} />
+        <Route path="settings" element={<AdminSettings />} />
+        <Route path="*" element={<AdminNotFoundPage />} />
+      </Route>
     </Route>
   );
 }
