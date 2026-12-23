@@ -8,12 +8,18 @@ enables CORS middleware for frontend communication, and mounts API v1 routes.
 import logging
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
+from app.core.observability import (
+    configure_structured_logging,
+    metrics_collector,
+    sanitize_request_id,
+)
 from app.db import mongodb as mongodb_module
 from app.db.mongodb import connect_to_mongo, close_mongo_connection, ensure_connected, get_database
 from app.db.indexes import create_indexes
@@ -22,7 +28,11 @@ from app.api.v1.endpoints.admin import router as admin_router
 from app.api.v1.endpoints.admin_intelligence import router as admin_intelligence_router
 from app.api.v1.endpoints.admin_management import router as admin_management_router
 from app.api.v1.endpoints.admin_system import router as admin_system_router, public_router as platform_public_router
-from app.api.v1.endpoints.auth import ensure_test_placement_officer_account, ensure_test_user_account
+from app.api.v1.endpoints.auth import (
+    ensure_test_placement_officer_account,
+    ensure_test_user_account,
+    get_current_admin,
+)
 from app.services.ai_service import ai_gateway
 from app.api.v1.endpoints.applications import router as applications_router
 from app.api.v1.endpoints.placement import router as placement_router
@@ -33,10 +43,10 @@ from app.api.v1.endpoints.placement_drives import router as placement_drives_rou
 from app.api.v1.endpoints.placement_interviews import router as placement_interviews_router
 from app.api.v1.endpoints import placement_settings as placement_settings_ep
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+# Configure structured JSON logging in production (human-readable in local dev)
+configure_structured_logging(
+    level_name=settings.LOG_LEVEL,
+    use_json=settings.is_production,
 )
 logger = logging.getLogger(__name__)
 
@@ -117,37 +127,142 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_and_timing_middleware(request: Request, call_next):
-    """Attach HTTP security headers and request processing latency header."""
+    """Attach security headers, correlation X-Request-ID, latency tracking, and structured access logs."""
+    request_id = sanitize_request_id(request.headers.get("X-Request-ID"))
+    request.state.request_id = request_id
     start = time.perf_counter()
     response = await call_next(request)
     elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+
+    response.headers["X-Request-ID"] = request_id
     response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+
+    path = request.url.path
+    status_code = response.status_code
+    metrics_collector.record_request(request.method, path, status_code, elapsed_ms, request_id)
+
+    if path not in ("/health/live", "/api/v1/health/live"):
+        log_fn = (
+            logger.error
+            if status_code >= 500
+            else logger.warning
+            if elapsed_ms >= metrics_collector.SLOW_REQUEST_THRESHOLD_MS
+            else logger.info
+        )
+        log_fn(
+            "%s %s -> %s (%.2fms)",
+            request.method,
+            path,
+            status_code,
+            elapsed_ms,
+            extra={
+                "event": "http_request",
+                "request_id": request_id,
+                "method": request.method,
+                "path": path,
+                "status_code": status_code,
+                "duration_ms": elapsed_ms,
+            },
+        )
     return response
 
 
 @app.exception_handler(Exception)
 async def global_unhandled_exception_handler(request: Request, exc: Exception):
     """Prevent accidental stack trace or secret leakage on unexpected server errors."""
-    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    request_id = getattr(request.state, "request_id", sanitize_request_id(None))
+    metrics_collector.record_exception(request.method, request.url.path, exc, request_id)
+    logger.exception(
+        "Unhandled error on %s %s",
+        request.method,
+        request.url.path,
+        extra={
+            "event": "unhandled_exception",
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": 500,
+            "error_type": type(exc).__name__,
+        },
+    )
     return JSONResponse(
         status_code=500,
-        content={"detail": "An internal server error occurred. Please retry."},
+        headers={"X-Request-ID": request_id},
+        content={
+            "detail": "An internal server error occurred. Please retry.",
+            "request_id": request_id,
+        },
     )
 
 
-# ── Health Check Endpoints ──
+# ── Health Check & Monitoring Endpoints ──
 @app.get("/", tags=["System"])
 async def root():
     return {
         "app": settings.APP_NAME,
         "version": "2.0.0",
         "status": "online",
-        "documentation": "/docs",
+        "documentation": "/docs" if settings.api_docs_enabled else None,
     }
+
+
+@app.get("/health/live", tags=["System"])
+@app.get("/api/v1/health/live", tags=["System"])
+async def liveness_probe():
+    """Fast zero-DB liveness probe for uptime monitors and orchestrators."""
+    return {
+        "status": "alive",
+        "uptime_seconds": metrics_collector.uptime_seconds,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/health/ready", tags=["System"])
+@app.get("/api/v1/health/ready", tags=["System"])
+async def readiness_probe(request: Request):
+    """Strict readiness probe returning HTTP 503 when MongoDB is unreachable."""
+    override = request.app.dependency_overrides.get(get_database)
+    db = override() if override is not None else mongodb_module._db
+    if db is None and override is None:
+        await ensure_connected()
+        db = mongodb_module._db
+
+    if db is not None:
+        try:
+            await db.command("ping")
+            return {
+                "status": "ready",
+                "database": "connected",
+                "uptime_seconds": metrics_collector.uptime_seconds,
+            }
+        except Exception as exc:
+            err_code = mongodb_module._classify_mongo_error(exc)
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "not_ready",
+                    "database": "unreachable",
+                    "database_error": err_code,
+                },
+            )
+    return JSONResponse(
+        status_code=503,
+        content={
+            "status": "not_ready",
+            "database": "unreachable",
+            "database_error": mongodb_module._last_error_code or "disconnected",
+        },
+    )
+
+
+@app.get("/api/admin/monitoring/metrics", tags=["Admin Monitoring"])
+async def admin_monitoring_metrics(_admin: dict = Depends(get_current_admin)):
+    """Authorized admin endpoint exposing live latency, error rate, and sanitized error events."""
+    return metrics_collector.snapshot()
 
 
 def _has_real_key(val: str) -> bool:
@@ -182,6 +297,8 @@ async def health_check(request: Request):
         "database": db_status,
         "database_name": settings.DATABASE_NAME,
         "database_source": mongodb_module._active_source if override is None else "override",
+        "uptime_seconds": metrics_collector.uptime_seconds,
+        "error_summary": metrics_collector.error_summary(),
         "services": {
             "ai_gemini": _has_real_key(settings.GEMINI_API_KEY),
             "ai_groq": _has_real_key(settings.GROQ_API_KEY),

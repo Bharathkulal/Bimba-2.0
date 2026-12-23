@@ -7,6 +7,8 @@
  *   GET  /api/v1/auth/me
  */
 
+import { recordApiFailure } from '../utils/monitoring';
+
 const SESSION_KEY = 'bimba_auth_session';
 export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
@@ -69,6 +71,7 @@ export async function loginWithBackend(identifier, password) {
     : { username: cleanIdent, password: cleanPass };
 
   let res;
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
   try {
     res = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
       method: 'POST',
@@ -76,10 +79,18 @@ export async function loginWithBackend(identifier, password) {
       body: JSON.stringify(payload),
     });
   } catch {
+    recordApiFailure({ url: `${API_BASE_URL}/api/v1/auth/login`, method: 'POST', status: 0 });
     throw new Error(getUnreachableBackendMessage());
   }
 
   if (!res.ok) {
+    recordApiFailure({
+      url: `${API_BASE_URL}/api/v1/auth/login`,
+      method: 'POST',
+      status: res.status,
+      durationMs: typeof performance !== 'undefined' ? performance.now() - startedAt : null,
+      requestId: res.headers?.get?.('X-Request-ID') || '',
+    });
     if (res.status >= 500) {
       const detail = await parseErrorResponse(res, '');
       throw new Error(detail || 'Backend server or MongoDB connection error. Verify FastAPI and Atlas connection.');

@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     ENABLE_TEST_ACCOUNTS: bool = False
     PORT: int = 8000
 
+    # ── Optional Observability ───────────────────────────
+    LOG_LEVEL: str = "INFO"
+    SENTRY_DSN: str = ""  # Optional free-tier Sentry DSN; inert when empty
+
     # ── Optional SMTP Email Notifications ────────────────
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587

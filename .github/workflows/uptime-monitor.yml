@@ -1,0 +1,146 @@
+name: Uptime & Deployment Monitor
+
+on:
+  schedule:
+    # Free scheduled check every 30 minutes
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: uptime-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    name: Check Production Health & Recent Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    env:
+      FRONTEND_URL: https://bimba-2-0.vercel.app
+      BACKEND_HEALTH_URL: https://bimba-ai-backend.onrender.com/api/v1/health
+      PLATFORM_STATUS_URL: https://bimba-ai-backend.onrender.com/api/platform/status
+      BACKEND_DOCS_URL: https://bimba-ai-backend.onrender.com/docs
+
+    steps:
+      - name: Probe Frontend Availability (Vercel)
+        id: frontend
+        run: |
+          FAILED=0
+          for route in "/" "/login" "/placement" "/admin"; do
+            RESULT=$(curl -sS -o /dev/null --max-time 20 -w "%{http_code} %{time_total}" "${FRONTEND_URL}${route}" || echo "000 0")
+            CODE=$(echo "$RESULT" | awk '{print $1}')
+            SECS=$(echo "$RESULT" | awk '{print $2}')
+            echo "Frontend ${route} -> HTTP ${CODE} (${SECS}s)"
+            if [ "$CODE" != "200" ]; then
+              echo "::error title=Frontend route unavailable::${FRONTEND_URL}${route} returned HTTP ${CODE}"
+              FAILED=1
+            fi
+          done
+          exit $FAILED
+
+      - name: Probe Backend & MongoDB Atlas Health (Render)
+        id: backend
+        run: |
+          # Allow retries for Render free-tier cold start (~30-50s)
+          OK="false"
+          LAST_BODY=""
+          LAST_CODE="000"
+          for i in 1 2 3; do
+            RESP=$(curl -sS --max-time 45 -w "\n%{http_code}\n%{time_total}" "${BACKEND_HEALTH_URL}" || printf "\n000\n0")
+            SECS=$(echo "$RESP" | tail -n1)
+            LAST_CODE=$(echo "$RESP" | tail -n2 | head -n1)
+            LAST_BODY=$(echo "$RESP" | sed '$d' | sed '$d')
+            echo "Attempt ${i}/3 -> HTTP ${LAST_CODE} (${SECS}s): ${LAST_BODY}"
+            if [ "$LAST_CODE" = "200" ] && echo "$LAST_BODY" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d.get('status')=='healthy' and d.get('database')=='connected'" 2>/dev/null; then
+              OK="true"
+              echo "backend_latency=${SECS}s" >> "$GITHUB_OUTPUT"
+              break
+            fi
+            sleep 15
+          done
+          if [ "$OK" != "true" ]; then
+            echo "::error title=Backend/Atlas unhealthy::Last HTTP ${LAST_CODE}: ${LAST_BODY}"
+            exit 1
+          fi
+
+          STATUS_CODE=$(curl -sS -o /dev/null --max-time 20 -w "%{http_code}" "${PLATFORM_STATUS_URL}" || echo "000")
+          echo "/api/platform/status -> HTTP ${STATUS_CODE}"
+          if [ "$STATUS_CODE" != "200" ]; then
+            echo "::error title=Platform status unavailable::Expected HTTP 200, got ${STATUS_CODE}"
+            exit 1
+          fi
+
+      - name: Check Production Docs Exposure (Informational)
+        id: docs_check
+        if: always()
+        run: |
+          CODE=$(curl -sS -o /dev/null --max-time 15 -w "%{http_code}" "${BACKEND_DOCS_URL}" || echo "000")
+          echo "docs_code=${CODE}" >> "$GITHUB_OUTPUT"
+          if [ "$CODE" != "404" ]; then
+            echo "::notice title=API docs still accessible::${BACKEND_DOCS_URL} returned HTTP ${CODE} (expected 404 once Phase 2 hardening is merged to main)."
+          fi
+
+      - name: Check Recent Failed CI/CD Runs
+        id: wf_history
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs?per_page=10"
+          req = urllib.request.Request(url, headers={
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+          })
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  data = json.loads(resp.read().decode())
+              runs = data.get("workflow_runs", [])
+              failed = [r for r in runs if r.get("conclusion") == "failure"]
+              print(f"Checked {len(runs)} recent runs; failed={len(failed)}")
+              with open("recent_runs.md", "w", encoding="utf-8") as fh:
+                  fh.write("### Recent CI/CD Workflow History\n\n")
+                  fh.write("| Workflow | Branch | Conclusion | Run |\n|---|---|---|---|\n")
+                  for r in runs[:8]:
+                      fh.write(f"| {r.get('name')} | `{r.get('head_branch')}` | `{r.get('conclusion') or r.get('status')}` | [view]({r.get('html_url')}) |\n")
+          except Exception as exc:
+              print(f"Workflow history check skipped: {type(exc).__name__}")
+          PY
+
+      - name: Publish Monitoring Summary
+        if: always()
+        run: |
+          {
+            echo "## Bimba AI 2.0 — Production Monitoring Summary"
+            echo ""
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| Frontend (\`${FRONTEND_URL}\`) | \`${{ steps.frontend.outcome }}\` |"
+            echo "| Backend & Atlas (\`${BACKEND_HEALTH_URL}\`) | \`${{ steps.backend.outcome }}\` |"
+            echo "| Backend response time | \`${{ steps.backend.outputs.backend_latency || 'N/A' }}\` |"
+            echo "| Production \`/docs\` status | \`HTTP ${{ steps.docs_check.outputs.docs_code || 'N/A' }}\` (target \`404\`) |"
+            echo ""
+            if [ -f recent_runs.md ]; then
+              cat recent_runs.md
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Send optional webhook alert on failure
+        if: failure()
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+        run: |
+          if [ -z "$ALERT_WEBHOOK_URL" ]; then
+            echo "No ALERT_WEBHOOK_URL configured. Relying on GitHub Actions email failure notifications."
+            exit 0
+          fi
+          curl -sS -o /dev/null --max-time 10 -X POST \
+            -H "Content-Type: application/json" \
+            -d "{\"content\":\"Bimba AI monitor ALERT: frontend=${{ steps.frontend.outcome }}, backend=${{ steps.backend.outcome }}. Check GitHub Actions run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
+            "${ALERT_WEBHOOK_URL}" || true
