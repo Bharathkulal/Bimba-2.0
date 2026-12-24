@@ -47,13 +47,20 @@ async def _try_connect(uri: str, label: str) -> AsyncIOMotorClient:
         "serverSelectionTimeoutMS": 8000,
         "connectTimeoutMS": 8000,
         "socketTimeoutMS": 15000,
+        "maxIdleTimeMS": 45000,
+        "retryWrites": True,
+        "retryReads": True,
     }
     if uri.startswith("mongodb+srv://") or "tls=true" in uri.lower() or "ssl=true" in uri.lower():
         kwargs["tlsCAFile"] = certifi.where()
 
     client = AsyncIOMotorClient(uri, **kwargs)
-    await client.admin.command("ping")
-    return client
+    try:
+        await client.admin.command("ping")
+        return client
+    except Exception:
+        client.close()
+        raise
 
 
 async def connect_to_mongo() -> None:
