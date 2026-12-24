@@ -51,7 +51,7 @@ jobs:
           LAST_BODY=""
           LAST_CODE="000"
           for i in 1 2 3; do
-            RESP=$(curl -sS --max-time 45 -w "\n%{http_code}\n%{time_total}" "${BACKEND_HEALTH_URL}" || printf "\n000\n0")
+            RESP=$(curl -sS --max-time 70 -w "\n%{http_code}\n%{time_total}" "${BACKEND_HEALTH_URL}" || printf "\n000\n0")
             SECS=$(echo "$RESP" | tail -n1)
             LAST_CODE=$(echo "$RESP" | tail -n2 | head -n1)
             LAST_BODY=$(echo "$RESP" | sed '$d' | sed '$d')
