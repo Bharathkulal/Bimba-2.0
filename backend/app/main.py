@@ -27,7 +27,13 @@ from app.api.v1.router import api_router
 from app.api.v1.endpoints.admin import router as admin_router
 from app.api.v1.endpoints.admin_intelligence import router as admin_intelligence_router
 from app.api.v1.endpoints.admin_management import router as admin_management_router
+from app.api.v1.endpoints.admin_devops import router as admin_devops_router
 from app.api.v1.endpoints.admin_system import router as admin_system_router, public_router as platform_public_router
+from app.services.devops_logger import (
+    reset_current_request_id,
+    schedule_devops_log,
+    set_current_request_id,
+)
 from app.api.v1.endpoints.auth import (
     ensure_test_placement_officer_account,
     ensure_test_user_account,
@@ -130,8 +136,12 @@ async def security_and_timing_middleware(request: Request, call_next):
     """Attach security headers, correlation X-Request-ID, latency tracking, and structured access logs."""
     request_id = sanitize_request_id(request.headers.get("X-Request-ID"))
     request.state.request_id = request_id
+    ctx_token = set_current_request_id(request_id)
     start = time.perf_counter()
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    finally:
+        reset_current_request_id(ctx_token)
     elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
 
     response.headers["X-Request-ID"] = request_id
@@ -144,6 +154,57 @@ async def security_and_timing_middleware(request: Request, call_next):
     path = request.url.path
     status_code = response.status_code
     metrics_collector.record_request(request.method, path, status_code, elapsed_ms, request_id)
+
+    # Persist meaningful events to devops_logs without high-frequency noise or self-logging loops
+    _skip_devops_path = (
+        request.method == "OPTIONS"
+        or path == "/favicon.ico"
+        or path.startswith("/api/admin/devops/logs")
+        or (
+            status_code < 500
+            and path in ("/health", "/api/v1/health", "/health/live", "/api/v1/health/live", "/health/ready", "/api/v1/health/ready")
+        )
+    )
+    if not _skip_devops_path and mongodb_module._db is not None:
+        if status_code >= 500:
+            schedule_devops_log(
+                mongodb_module._db,
+                severity="ERROR",
+                module="api",
+                event_code="HTTP_SERVER_ERROR",
+                message=f"Server error {status_code} on {request.method} {path}",
+                request_id=request_id,
+                http_method=request.method,
+                route=path,
+                status_code=status_code,
+                duration_ms=elapsed_ms,
+            )
+        elif elapsed_ms >= metrics_collector.SLOW_REQUEST_THRESHOLD_MS:
+            schedule_devops_log(
+                mongodb_module._db,
+                severity="WARNING",
+                module="api",
+                event_code="HTTP_SLOW_REQUEST",
+                message=f"Slow request ({elapsed_ms}ms) on {request.method} {path}",
+                request_id=request_id,
+                http_method=request.method,
+                route=path,
+                status_code=status_code,
+                duration_ms=elapsed_ms,
+            )
+        elif status_code in (401, 403, 429):
+            schedule_devops_log(
+                mongodb_module._db,
+                severity="WARNING",
+                module="api",
+                event_code=f"HTTP_{status_code}",
+                message=f"Request returned HTTP {status_code} on {request.method} {path}",
+                request_id=request_id,
+                http_method=request.method,
+                route=path,
+                status_code=status_code,
+                duration_ms=elapsed_ms,
+            )
 
     if path not in ("/health/live", "/api/v1/health/live"):
         log_fn = (
@@ -176,6 +237,18 @@ async def global_unhandled_exception_handler(request: Request, exc: Exception):
     """Prevent accidental stack trace or secret leakage on unexpected server errors."""
     request_id = getattr(request.state, "request_id", sanitize_request_id(None))
     metrics_collector.record_exception(request.method, request.url.path, exc, request_id)
+    schedule_devops_log(
+        mongodb_module._db,
+        severity="CRITICAL",
+        module="api",
+        event_code="UNHANDLED_EXCEPTION",
+        message=f"Unhandled {type(exc).__name__} on {request.method} {request.url.path}",
+        request_id=request_id,
+        http_method=request.method,
+        route=request.url.path,
+        status_code=500,
+        error_details={"error_type": type(exc).__name__},
+    )
     logger.exception(
         "Unhandled error on %s %s",
         request.method,
@@ -319,6 +392,7 @@ app.include_router(admin_router, prefix="/api")
 app.include_router(admin_management_router, prefix="/api")
 app.include_router(admin_intelligence_router, prefix="/api")
 app.include_router(admin_system_router, prefix="/api")
+app.include_router(admin_devops_router, prefix="/api")
 app.include_router(platform_public_router, prefix="/api")
 app.include_router(applications_router, prefix="/api")
 app.include_router(placement_settings_ep.users_router, prefix="/api")

@@ -409,4 +409,19 @@ export const adminApi = {
       method: 'DELETE',
     });
   },
+
+  // ── DevOps Command Center (Phase 2: System Logs) ───────────────────────────
+
+  getDevOpsLogs(params = {}) {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return adminRequest(`/api/admin/devops/logs${suffix}`);
+  },
+
+  getDevOpsLogDetail(logId) {
+    return adminRequest(`/api/admin/devops/logs/${encodeURIComponent(logId)}`);
+  },
 };

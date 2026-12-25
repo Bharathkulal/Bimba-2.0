@@ -2,9 +2,10 @@ import React, { Suspense } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ADMIN_NAV_GROUPS } from '../../components/AdminSidebar';
 import { AdminProtectedOutlet } from '../../routes/AdminRoutes';
+import { adminApi } from '../../services/adminApi';
 import DevOpsLayout from '../components/DevOpsLayout';
 import DevOpsOverview from '../pages/DevOpsOverview';
 import DevOpsLogs from '../pages/DevOpsLogs';
@@ -15,6 +16,18 @@ import DevOpsDeployments from '../pages/DevOpsDeployments';
 import DevOpsResumePipeline from '../pages/DevOpsResumePipeline';
 import DevOpsPerformance from '../pages/DevOpsPerformance';
 import { DevOpsStatePanel } from '../components/DevOpsUI';
+
+vi.mock('../../services/adminApi', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    adminApi: {
+      ...actual.adminApi,
+      getDevOpsLogs: vi.fn(),
+      getDevOpsLogDetail: vi.fn(),
+    },
+  };
+});
 
 function renderDevOpsAt(path) {
   return render(
@@ -34,6 +47,20 @@ function renderDevOpsAt(path) {
     </MemoryRouter>
   );
 }
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  adminApi.getDevOpsLogs.mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    total_pages: 1,
+    modules: ['api', 'ai_gateway'],
+    retention_days: 30,
+    streaming_mode: 'polling',
+  });
+});
 
 describe('DevOps Center sidebar & route protection', () => {
   it('adds DevOps Center under SYSTEM between Activity Logs and Security while preserving all items', () => {
@@ -113,7 +140,7 @@ describe('DevOps Center sidebar & route protection', () => {
   });
 });
 
-describe('DevOps Center pages & honest empty states', () => {
+describe('DevOps Center pages & Phase 2 System Logs', () => {
   it('renders overview cards, sections, honest status, and refresh action', async () => {
     const user = userEvent.setup();
     renderDevOpsAt('/admin/devops');
@@ -134,10 +161,8 @@ describe('DevOps Center pages & honest empty states', () => {
     await waitFor(() => expect(screen.getByText(/refreshed/i)).toBeInTheDocument());
   });
 
-  it('renders every nested DevOps route with disabled unavailable actions', async () => {
-    const user = userEvent.setup();
+  it('renders remaining UI-only DevOps routes with disabled unavailable actions', () => {
     const routes = [
-      ['/admin/devops/logs', 'System Logs', /export logs/i],
       ['/admin/devops/alerts', 'Alerts & Messages', /mark all read/i],
       ['/admin/devops/incidents', 'Incidents', /report incident/i],
       ['/admin/devops/health', 'Service Health', /run health probe/i],
@@ -152,13 +177,73 @@ describe('DevOps Center pages & honest empty states', () => {
       expect(screen.getByRole('button', { name: disabledLabel })).toBeDisabled();
       unmount();
     }
+  });
 
-    // Verify search filter & reset works on System Logs
+  it('loads real logs, supports filters, opens detail drawer, and copies sanitized JSON', async () => {
+    const user = userEvent.setup();
+    const sampleLog = {
+      log_id: 'log_abc1234567890001',
+      timestamp: '2026-12-24T05:00:00+00:00',
+      severity: 'ERROR',
+      module: 'ai_gateway',
+      event_code: 'AI_GATEWAY_EXHAUSTED',
+      message: 'All configured AI providers failed to respond.',
+      request_id: 'req-xyz-123',
+      http_method: 'POST',
+      route: '/api/v1/resumes/1/ai-assist',
+      status_code: 503,
+      duration_ms: 420.5,
+      environment: 'production',
+      error_details: { attempt_count: 3 },
+      incident_id: null,
+    };
+    adminApi.getDevOpsLogs.mockResolvedValue({
+      items: [sampleLog],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+      modules: ['ai_gateway'],
+      retention_days: 30,
+      streaming_mode: 'polling',
+    });
+    adminApi.getDevOpsLogDetail.mockResolvedValue(sampleLog);
+
     renderDevOpsAt('/admin/devops/logs');
+
+    await waitFor(() =>
+      expect(screen.getAllByText('AI_GATEWAY_EXHAUSTED').length).toBeGreaterThan(0)
+    );
+    expect(screen.getAllByText('req-xyz-123').length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: /^view$/i }));
+    await waitFor(() =>
+      expect(screen.getByRole('dialog', { name: /log entry details/i })).toBeInTheDocument()
+    );
+    expect(adminApi.getDevOpsLogDetail).toHaveBeenCalledWith(sampleLog.log_id);
+    expect(screen.getByRole('button', { name: /copy json/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /close log details/i }));
     await user.type(screen.getByLabelText(/search system logs/i), 'timeout');
-    expect(screen.getByText(/no connected logs match these filters/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /reset/i }));
-    expect(screen.getByText(/log stream is not connected yet/i)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(adminApi.getDevOpsLogs).toHaveBeenCalledWith(
+        expect.objectContaining({ search: 'timeout' })
+      )
+    );
+  });
+
+  it('shows empty state and error retry state on System Logs', async () => {
+    const user = userEvent.setup();
+    renderDevOpsAt('/admin/devops/logs');
+    await waitFor(() =>
+      expect(screen.getByText(/no devops logs recorded yet/i)).toBeInTheDocument()
+    );
+
+    adminApi.getDevOpsLogs.mockRejectedValueOnce(new Error('Database unreachable'));
+    await user.click(screen.getByRole('button', { name: /reload logs/i }));
+    await waitFor(() =>
+      expect(screen.getByText('Database unreachable')).toBeInTheDocument()
+    );
   });
 
   it('supports loading, error, and empty states in DevOpsStatePanel', async () => {

@@ -96,6 +96,19 @@ async def connect_to_mongo() -> None:
                     fallback_uri,
                     settings.DATABASE_NAME,
                 )
+                try:
+                    from app.services.devops_logger import schedule_devops_log
+
+                    schedule_devops_log(
+                        _db,
+                        severity="ERROR",
+                        module="mongodb",
+                        event_code="DB_PRIMARY_CONNECT_FAILED",
+                        message=f"Primary MongoDB unreachable ({_last_error_code}); fell back to local database.",
+                        error_details={"error_code": _last_error_code, "active_source": "local_fallback"},
+                    )
+                except Exception:
+                    pass
                 return
             except Exception as fb_exc:
                 logger.error("❌ Local MongoDB fallback also failed: %s", fb_exc)

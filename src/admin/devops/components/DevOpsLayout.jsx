@@ -63,8 +63,8 @@ export default function DevOpsLayout() {
       >
         <Info className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
-          <span className="font-semibold text-slate-800">UI Integration Phase:</span>{' '}
-          Live telemetry, log streams, incident records, and deployment feeds are not connected yet. All panels show honest empty states until backend integration is enabled.
+          <span className="font-semibold text-slate-800">Phase 2 Active:</span>{' '}
+          <strong>System Logs</strong> is connected to real backend structured logs (updates on manual refresh; live streaming is not enabled). Other DevOps tabs remain in UI-only mode until later phases.
         </p>
       </div>
 

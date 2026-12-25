@@ -11,6 +11,8 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING, TEXT
 from pymongo.errors import OperationFailure
 
+from app.core.config import settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -328,6 +330,36 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
         db.user_sessions,
         [("user_id", ASCENDING), ("revoked", ASCENDING)],
         name="idx_user_sessions_user_revoked",
+    )
+
+    # ── DevOps Command Center Logs (Phase 2) ──────────────────────────
+    retention_days = max(1, min(365, int(getattr(settings, "DEVOPS_LOG_RETENTION_DAYS", 30) or 30)))
+    await _safe_create_index(
+        db.devops_logs,
+        [("log_id", ASCENDING)],
+        unique=True,
+        name="idx_devops_logs_log_id_unique",
+    )
+    await _safe_create_index(
+        db.devops_logs,
+        [("timestamp", DESCENDING)],
+        name="idx_devops_logs_timestamp_desc",
+    )
+    await _safe_create_index(
+        db.devops_logs,
+        [("severity", ASCENDING), ("module", ASCENDING), ("timestamp", DESCENDING)],
+        name="idx_devops_logs_filter",
+    )
+    await _safe_create_index(
+        db.devops_logs,
+        [("request_id", ASCENDING)],
+        name="idx_devops_logs_request_id",
+    )
+    await _safe_create_index(
+        db.devops_logs,
+        [("timestamp", ASCENDING)],
+        expireAfterSeconds=retention_days * 86400,
+        name="idx_devops_logs_ttl",
     )
 
     logger.info("✅ All database indexes created successfully.")

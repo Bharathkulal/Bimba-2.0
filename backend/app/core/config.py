@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     # ── Optional Observability ───────────────────────────
     LOG_LEVEL: str = "INFO"
     SENTRY_DSN: str = ""  # Optional free-tier Sentry DSN; inert when empty
+    DEVOPS_LOG_RETENTION_DAYS: int = 30
 
     # ── Optional SMTP Email Notifications ────────────────
     SMTP_HOST: str = ""

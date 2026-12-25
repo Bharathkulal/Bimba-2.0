@@ -111,6 +111,7 @@ from app.services.resume_parser import (
     parse_resume_file_pipeline,
 )
 from app.services.storage_service import upload_resume_asset
+from app.services.devops_logger import schedule_devops_log
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/resumes", tags=["Resumes"])
@@ -398,9 +399,43 @@ async def extract_resume_document(
             file_bytes=file_bytes,
         )
     except ResumeValidationError as exc:
+        schedule_devops_log(
+            db,
+            severity="WARNING",
+            module="resume_pipeline",
+            event_code="RESUME_VALIDATION_FAILED",
+            message="Resume validation rejected an uploaded file.",
+            http_method="POST",
+            route="/api/v1/resumes/extract",
+            status_code=400,
+            error_details={"error_type": "ResumeValidationError"},
+        )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except ResumeExtractionError as exc:
+        schedule_devops_log(
+            db,
+            severity="ERROR",
+            module="resume_pipeline",
+            event_code="RESUME_EXTRACTION_FAILED",
+            message="Resume text extraction failed.",
+            http_method="POST",
+            route="/api/v1/resumes/extract",
+            status_code=422,
+            error_details={"error_type": "ResumeExtractionError"},
+        )
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    schedule_devops_log(
+        db,
+        severity="SUCCESS",
+        module="resume_pipeline",
+        event_code="RESUME_EXTRACTED",
+        message="Resume text extraction completed.",
+        http_method="POST",
+        route="/api/v1/resumes/extract",
+        status_code=200,
+        error_details={"file_ext": file_ext, "page_count": int(extracted.page_count or 1)},
+    )
 
     warnings = list(extracted.warnings)
 
@@ -600,8 +635,30 @@ async def upload_and_parse_resume(
             gateway=ai_gateway,
         )
     except ResumeValidationError as exc:
+        schedule_devops_log(
+            db,
+            severity="WARNING",
+            module="resume_pipeline",
+            event_code="RESUME_UPLOAD_VALIDATION_FAILED",
+            message="Resume upload validation failed.",
+            http_method="POST",
+            route="/api/v1/resumes/upload",
+            status_code=400,
+            error_details={"error_type": "ResumeValidationError"},
+        )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except ResumeExtractionError as exc:
+        schedule_devops_log(
+            db,
+            severity="ERROR",
+            module="resume_pipeline",
+            event_code="RESUME_UPLOAD_EXTRACTION_FAILED",
+            message="Resume upload extraction failed.",
+            http_method="POST",
+            route="/api/v1/resumes/upload",
+            status_code=422,
+            error_details={"error_type": "ResumeExtractionError"},
+        )
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
     # Check if user already uploaded identical content
@@ -1043,6 +1100,17 @@ async def ai_improve_resume_section(
             user_prompt=user_prompt,
         )
     except AIGatewayUnavailableError as exc:
+        schedule_devops_log(
+            db,
+            severity="ERROR",
+            module="ai_gateway",
+            event_code="RESUME_AI_ASSIST_UNAVAILABLE",
+            message="Resume AI assist unavailable because all AI providers failed.",
+            http_method="POST",
+            route="/api/v1/resumes/{resume_id}/ai-assist",
+            status_code=503,
+            error_details={"error_type": "AIGatewayUnavailableError"},
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
