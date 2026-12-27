@@ -362,4 +362,12 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
         name="idx_devops_logs_ttl",
     )
 
+    # ── Student Skill Learning Progress ───────────────────────────────
+    await _safe_create_index(
+        db.skill_learning_progress,
+        [("user_id", ASCENDING), ("skill_key", ASCENDING)],
+        unique=True,
+        name="idx_skill_learning_user_skill_unique",
+    )
+
     logger.info("✅ All database indexes created successfully.")

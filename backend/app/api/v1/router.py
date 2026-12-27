@@ -4,7 +4,7 @@ app/api/v1/router.py
 Central router — mounts all endpoint routers under /api/v1
 """
 from fastapi import APIRouter
-from app.api.v1.endpoints import admin, admin_intelligence, admin_management, admin_system, ai_assistant, applications, auth, companies, dashboard, jobs, placement, placement_analytics, placement_announcements, placement_drives, placement_interviews, placement_settings, profile, resumes
+from app.api.v1.endpoints import admin, admin_intelligence, admin_management, admin_system, ai_assistant, applications, auth, companies, dashboard, jobs, placement, placement_analytics, placement_announcements, placement_drives, placement_interviews, placement_settings, profile, resumes, skill_analysis
 
 api_router = APIRouter(prefix="/api/v1")
 
@@ -16,6 +16,7 @@ api_router.include_router(applications.router)
 api_router.include_router(companies.router)
 api_router.include_router(profile.router)
 api_router.include_router(dashboard.router)
+api_router.include_router(skill_analysis.router)
 api_router.include_router(admin.router)
 api_router.include_router(admin_management.router)
 api_router.include_router(admin_intelligence.router)

@@ -73,6 +73,37 @@ export const dashboardApi = {
       method: 'PATCH',
     });
   },
+
+  markAllNotificationsRead() {
+    return careerRequest('/api/v1/dashboard/notifications/read-all', {
+      method: 'POST',
+    });
+  },
+
+  getPlacementProgress() {
+    return careerRequest('/api/v1/dashboard/placement-progress');
+  },
+};
+
+export const skillAnalysisApi = {
+  getAnalysis(targetRole = '') {
+    const qs = targetRole ? `?target_role=${encodeURIComponent(targetRole)}` : '';
+    return careerRequest(`/api/v1/skill-analysis/${qs}`);
+  },
+
+  recommendSkill({ skill, targetRole = '' }) {
+    return careerRequest('/api/v1/skill-analysis/recommend', {
+      method: 'POST',
+      body: JSON.stringify({ skill, target_role: targetRole }),
+    });
+  },
+
+  updateProgress(skill, status) {
+    return careerRequest('/api/v1/skill-analysis/progress', {
+      method: 'PATCH',
+      body: JSON.stringify({ skill, status }),
+    });
+  },
 };
 
 export const aiAssistantApi = {

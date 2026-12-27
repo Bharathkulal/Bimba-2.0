@@ -57,13 +57,13 @@ export default function StudentNavbar({
   const studentRole = user?.program || 'BCA AI-ML (2026 Batch)';
 
   const navLinks = [
-    { label: 'Home', route: '/home' },
-    { label: 'Resume', route: '/resume' },
-    { label: 'Jobs', route: '/jobs' },
-    { label: 'Applications', route: '/applications' },
-    { label: 'Announcements', route: '/announcements' },
-    { label: 'Companies', route: '/companies' },
-    { label: 'Profile', route: '/profile' },
+    { label: 'Home', route: '/home', match: ['/home', '/student/dashboard'] },
+    { label: 'Resume', route: '/resume', match: ['/resume'] },
+    { label: 'Jobs', route: '/jobs', match: ['/jobs', '/student/opportunities'] },
+    { label: 'Skills', route: '/student/skill-analysis', match: ['/student/skill-analysis'] },
+    { label: 'Applications', route: '/applications', match: ['/applications', '/student/applications'] },
+    { label: 'Placement', route: '/student/placement', match: ['/student/placement'] },
+    { label: 'Profile', route: '/profile', match: ['/profile'] },
   ];
 
   return (
@@ -102,14 +102,14 @@ export default function StudentNavbar({
           {/* Desktop Navigation Links */}
           <nav className="hidden md:flex items-center gap-1 text-xs font-semibold text-[#A1A1A1]">
             {navLinks.map((tab) => {
-              const isActive =
-                activeRoute === tab.route ||
-                (tab.route !== '/home' && activeRoute.startsWith(`${tab.route}/`));
+              const isActive = (tab.match || [tab.route]).some(
+                (m) => activeRoute === m || (m !== '/home' && activeRoute.startsWith(`${m}/`))
+              );
               return (
                 <button
                   key={tab.route}
                   onClick={() => onNavigate && onNavigate(tab.route)}
-                  className={`capitalize px-3.5 py-2 rounded-lg transition-colors cursor-pointer ${
+                  className={`capitalize px-2.5 lg:px-3 py-2 rounded-lg transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-[#181818] text-[#E5C34B] border border-[#292929]'
                       : 'hover:text-white hover:bg-[#121212]'
@@ -171,13 +171,34 @@ export default function StudentNavbar({
               <div className="absolute right-0 mt-2 w-72 sm:w-80 bg-[#141414] border border-[#2C2C2C] rounded-2xl shadow-2xl p-3 z-40">
                 <div className="flex items-center justify-between pb-2 border-b border-[#242424]">
                   <span className="text-xs font-bold text-white">Campus Alerts</span>
-                  <button
-                    type="button"
-                    onClick={() => setNotifOpen(false)}
-                    className="text-[#A0A0A0] hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {notifState.unread_count > 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await dashboardApi.markAllNotificationsRead();
+                            setNotifState((prev) => ({
+                              unread_count: 0,
+                              items: prev.items.map((n) => ({ ...n, is_read: true })),
+                            }));
+                          } catch {
+                            // non-fatal
+                          }
+                        }}
+                        className="text-[10px] font-semibold text-[#E5C34B] hover:underline cursor-pointer"
+                      >
+                        Mark all read
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setNotifOpen(false)}
+                      className="text-[#A0A0A0] hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 {notifState.items.length === 0 ? (
                   <p className="py-5 text-center text-xs text-[#888888]">

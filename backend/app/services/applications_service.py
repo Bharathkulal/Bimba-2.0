@@ -611,6 +611,17 @@ async def change_application_status(
     prev_status = normalize_app_status(existing.get("status"), default="Applied")
     canonical_status = normalize_app_status(new_status, default=prev_status)
 
+    # Students must not self-modify official campus placement decisions
+    if (
+        str(existing.get("source") or "") == "campus_placement"
+        and canonical_status != prev_status
+        and canonical_status in ("Shortlisted", "Interview Scheduled", "Selected", "Rejected")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Official campus placement decisions can only be updated by an authorized placement officer.",
+        )
+
     history = list(existing.get("status_history") or [])
     if not history:
         history.append({

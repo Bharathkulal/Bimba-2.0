@@ -200,7 +200,137 @@ export default function HomePage({ user, onNavigate }) {
             </p>
           </button>
         </div>
+
+        {/* Real Career Journey Statistics */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2 border-t border-[#242424]">
+          {[
+            { label: 'Jobs Matched', value: data?.total_jobs_matched ?? 0, route: '/student/opportunities' },
+            { label: 'Internships', value: data?.total_internships_matched ?? 0, route: '/student/opportunities' },
+            { label: 'Saved', value: data?.saved_jobs_count ?? 0, route: '/student/opportunities' },
+            { label: 'Applications', value: data?.applications_count ?? 0, route: '/student/applications' },
+            { label: 'Interviews', value: data?.interviews_count ?? 0, route: '/student/placement' },
+            {
+              label: 'Selection',
+              value:
+                data?.selection_status === 'selected'
+                  ? 'Selected'
+                  : data?.selection_status === 'in_progress'
+                  ? 'In Progress'
+                  : 'Getting Started',
+              route: '/student/placement',
+            },
+          ].map((stat) => (
+            <button
+              key={stat.label}
+              type="button"
+              onClick={() => onNavigate && onNavigate(stat.route)}
+              className="p-3 rounded-xl bg-[#111111] border border-[#242424] hover:border-[#D6B46A]/40 text-left transition cursor-pointer"
+            >
+              <div className="text-[10px] font-mono uppercase text-[#9A9A9A] truncate">{stat.label}</div>
+              <div className="text-sm sm:text-base font-bold text-white mt-0.5 tabular-nums truncate">
+                {stat.value}
+              </div>
+            </button>
+          ))}
+        </div>
+
+        {/* Quick Actions */}
+        <div className="flex flex-wrap gap-2 pt-1">
+          {[
+            { label: 'Upload Resume', route: '/resume' },
+            { label: 'Edit Resume', route: '/resume' },
+            { label: 'Find Jobs', route: '/student/opportunities' },
+            { label: 'Find Internships', route: '/student/opportunities' },
+            { label: 'View Applications', route: '/student/applications' },
+            { label: 'Improve My Skills', route: '/student/skill-analysis' },
+            { label: 'Placement Progress', route: '/student/placement' },
+          ].map((act) => (
+            <button
+              key={act.label}
+              type="button"
+              onClick={() => onNavigate && onNavigate(act.route)}
+              className="px-3 py-1.5 rounded-lg bg-[#1C1C1C] hover:bg-[#26231C] border border-[#2E2E2E] hover:border-[#D6B46A]/40 text-[11px] font-semibold text-white hover:text-[#D6B46A] transition cursor-pointer"
+            >
+              {act.label}
+            </button>
+          ))}
+        </div>
       </motion.div>
+
+      {/* Recent Applications & Upcoming Interviews (real DB data) */}
+      {((data?.recent_applications?.length || 0) > 0 || (data?.upcoming_interviews?.length || 0) > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="rounded-2xl bg-[#191919] border border-[#262626] p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-white">Recent Applications</h2>
+              <button
+                type="button"
+                onClick={() => onNavigate && onNavigate('/student/applications')}
+                className="text-xs font-semibold text-[#D6B46A] hover:underline cursor-pointer"
+              >
+                View all
+              </button>
+            </div>
+            {(data?.recent_applications || []).length === 0 ? (
+              <p className="text-xs text-[#9A9A9A]">No applications submitted yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {data.recent_applications.map((app) => (
+                  <button
+                    key={app.id}
+                    type="button"
+                    onClick={() => onNavigate && onNavigate(`/student/applications/${app.id}`)}
+                    className="w-full text-left p-3 rounded-xl bg-[#151515] border border-[#262626] hover:border-[#D6B46A]/40 flex items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">{app.job_title}</div>
+                      <div className="text-[11px] text-[#9A9A9A] truncate">{app.company_name}</div>
+                    </div>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#0B0B0B] border border-[#D6B46A]/35 text-[#D6B46A] shrink-0">
+                      {app.status}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl bg-[#191919] border border-[#262626] p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-white">Upcoming Interviews</h2>
+              <button
+                type="button"
+                onClick={() => onNavigate && onNavigate('/student/placement')}
+                className="text-xs font-semibold text-[#D6B46A] hover:underline cursor-pointer"
+              >
+                Placement Progress
+              </button>
+            </div>
+            {(data?.upcoming_interviews || []).length === 0 ? (
+              <p className="text-xs text-[#9A9A9A]">No upcoming interviews scheduled.</p>
+            ) : (
+              <div className="space-y-2">
+                {data.upcoming_interviews.map((iv) => (
+                  <div
+                    key={iv.id}
+                    className="p-3 rounded-xl bg-[#151515] border border-[#262626] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">{iv.title}</div>
+                      <div className="text-[11px] text-[#9A9A9A] truncate">
+                        {iv.company_name} {iv.interview_date ? `• ${iv.interview_date}` : ''} {iv.start_time || ''}
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#0B0B0B] border border-[#303030] text-[#D4D4D4] shrink-0">
+                      {iv.source === 'campus' ? 'Campus' : 'Tracked'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ── Recommended Jobs & Internships Grid ── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
