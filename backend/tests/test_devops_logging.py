@@ -37,6 +37,13 @@ from app.services.devops_logger import (  # noqa: E402
     sanitize_log_text,
 )
 from tests.test_phase7_e2e_and_security import FullPlatformDB  # noqa: E402
+from tests.test_resume_platform import InMemoryCollection  # noqa: E402
+
+
+class DevOpsTestDB(FullPlatformDB):
+    def __init__(self):
+        super().__init__()
+        self.devops_logs = InMemoryCollection()
 
 
 async def _seed_user(db, *, email: str, role: str, is_platform_admin: bool = False):
@@ -127,7 +134,7 @@ async def test_logging_failure_is_non_fatal_and_does_not_raise():
 
 @pytest.mark.asyncio
 async def test_devops_logs_admin_auth_filtering_sorting_and_detail():
-    db = FullPlatformDB()
+    db = DevOpsTestDB()
     _, student_tok = await _seed_user(db, email="stu@test.edu", role="student")
     _, officer_tok = await _seed_user(db, email="tpo@test.edu", role="placement_officer", is_platform_admin=False)
     _, admin_tok = await _seed_user(db, email="admin@test.edu", role="admin", is_platform_admin=True)
@@ -226,7 +233,7 @@ async def test_devops_logs_admin_auth_filtering_sorting_and_detail():
 
 @pytest.mark.asyncio
 async def test_middleware_request_id_and_exception_logging_without_self_loop():
-    db = FullPlatformDB()
+    db = DevOpsTestDB()
     _, admin_tok = await _seed_user(db, email="admin2@test.edu", role="admin", is_platform_admin=True)
     orig_db = mongodb_module._db
     mongodb_module._db = db
@@ -255,7 +262,7 @@ async def test_middleware_request_id_and_exception_logging_without_self_loop():
             r_401 = await client.get("/api/v1/auth/me", headers={"X-Request-ID": "req-unauth-99"})
             assert r_401.status_code in (401, 403)
             await asyncio.sleep(0.05)
-            warn_docs = await db.devops_logs.find({"request_id": "req-unauth-99"}).to_list(5)
+            warn_docs = [d async for d in db.devops_logs.find({"request_id": "req-unauth-99"})]
             assert len(warn_docs) == 1
             assert warn_docs[0]["severity"] == "WARNING"
 
@@ -278,7 +285,7 @@ async def test_middleware_request_id_and_exception_logging_without_self_loop():
                 )
             assert r_500.status_code == 500
             await asyncio.sleep(0.05)
-            crit_docs = await db.devops_logs.find({"request_id": "req-crash-500"}).to_list(10)
+            crit_docs = [d async for d in db.devops_logs.find({"request_id": "req-crash-500"})]
             assert any(d["severity"] == "CRITICAL" and d["event_code"] == "UNHANDLED_EXCEPTION" for d in crit_docs)
             for doc in crit_docs:
                 assert "SECRET_CRASH_VALUE" not in str(doc)
