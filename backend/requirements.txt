@@ -1,7 +1,7 @@
 fastapi>=0.139.2,<1.0
 uvicorn[standard]>=0.51.0,<1.0
 motor>=3.7.0,<4.0
-pymongo>=4.9,<5.0
+pymongo>=4.20.3,<5.0
 certifi>=2024.0.0
 pydantic>=2.13.4,<3.0
 pydantic-settings>=2.14.2,<3.0
