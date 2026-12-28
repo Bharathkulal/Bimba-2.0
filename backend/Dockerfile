@@ -23,7 +23,7 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 COPY requirements.txt .
-RUN pip install --upgrade pip setuptools wheel && pip install -r requirements.txt
+RUN pip install --upgrade "pip>=25.0" "setuptools>=78.1.1" "wheel>=0.45.1" && pip install -r requirements.txt
 
 # ── Stage 2: Production Runtime ─────────────────────────────
 FROM python:3.11-slim AS runtime
@@ -45,8 +45,8 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
         libsm6 \
         libxext6 \
     && rm -rf /var/lib/apt/lists/* \
-    && /usr/local/bin/python -m pip install --no-cache-dir --upgrade pip setuptools wheel \
-    && rm -rf /usr/local/lib/python3.11/ensurepip/_bundled/*.whl
+    && /usr/local/bin/python -m pip install --no-cache-dir --upgrade "pip>=25.0" "setuptools>=78.1.1" "wheel>=0.45.1" \
+    && rm -rf /usr/local/lib/python3.11/ensurepip/_bundled
 
 # Create non-root runtime user
 RUN groupadd --gid 10001 appgroup \
