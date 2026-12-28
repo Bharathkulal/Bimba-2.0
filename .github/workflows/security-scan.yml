@@ -118,7 +118,47 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ matrix.tag }}
-          format: table
+          format: json
+          output: trivy-results.json
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+
+      - name: Annotate Trivy findings (sanitized)
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path("trivy-results.json")
+          if not p.exists():
+              print("No trivy-results.json produced.")
+              raise SystemExit(0)
+          data = json.loads(p.read_text(encoding="utf-8"))
+          count = 0
+          lines = ["## Trivy Findings (Sanitized)", ""]
+          for res in data.get("Results") or []:
+              target = res.get("Target", "")
+              for v in res.get("Vulnerabilities") or []:
+                  count += 1
+                  msg = (
+                      f"{v.get('Severity')} {v.get('VulnerabilityID')} "
+                      f"pkg={v.get('PkgName')} installed={v.get('InstalledVersion')} "
+                      f"fixed={v.get('FixedVersion', '')} target={target}"
+                  )
+                  print(f"::error title=Trivy Vulnerability::{msg}")
+                  lines.append(f"- {msg}")
+              for s in res.get("Secrets") or []:
+                  count += 1
+                  msg = (
+                      f"SECRET {s.get('Severity')} rule={s.get('RuleID')} "
+                      f"line={s.get('StartLine')} target={target}"
+                  )
+                  print(f"::error title=Trivy Secret::{msg}")
+                  lines.append(f"- {msg}")
+          if count == 0:
+              print("::error title=Trivy::No items in Results despite non-zero exit.")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines) + "\n")
+          PY
