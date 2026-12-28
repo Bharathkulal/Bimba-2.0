@@ -44,7 +44,8 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
         libgomp1 \
         libsm6 \
         libxext6 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && /usr/local/bin/python -m pip install --no-cache-dir --upgrade pip setuptools wheel
 
 # Create non-root runtime user
 RUN groupadd --gid 10001 appgroup \
