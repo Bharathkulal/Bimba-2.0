@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowRight, Sparkles } from 'lucide-react';
 
 /**
@@ -7,11 +7,12 @@ import { ArrowRight, Sparkles } from 'lucide-react';
  * -------------------------------------------------------
  * Pure black (#050505) canvas with subtle metallic gold corner waves,
  * centered editorial serif branding ("BIMBA - AI" / "Reflect Your Best Self"),
- * and one bottom-centered gold pill CTA ("Go to Login Page →").
+ * and one bottom-centered gold pill CTA ("Enter Platform").
  *
  * Preserves existing LoadingScreen, auth logic, and routing callbacks untouched.
  */
 export default function LandingPage({ onNavigateToLogin, user, onNavigateToDashboard }) {
+  const prefersReducedMotion = useReducedMotion();
   const handleGoToLogin = () => {
     if (onNavigateToLogin) {
       onNavigateToLogin();
@@ -220,19 +221,76 @@ export default function LandingPage({ onNavigateToLogin, user, onNavigateToDashb
         transition={{ duration: 0.75, delay: 0.42, ease: [0.16, 1, 0.3, 1] }}
         className="relative z-10 w-full flex justify-center px-5 pt-10 pb-[max(2.25rem,env(safe-area-inset-bottom))] sm:pb-14"
       >
-        <motion.button
-          type="button"
-          onClick={handleGoToLogin}
-          whileHover={{ scale: 1.03, y: -2 }}
-          whileTap={{ scale: 0.97 }}
-          className="group inline-flex items-center justify-center gap-2.5 min-h-[52px] w-full max-w-[290px] sm:w-auto sm:max-w-none px-8 sm:px-10 rounded-full text-[#050505] font-semibold text-[15px] sm:text-base tracking-wide cursor-pointer transition-shadow duration-300 shadow-[0_8px_32px_rgba(212,175,55,0.28)] hover:shadow-[0_12px_40px_rgba(240,215,122,0.42)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F0D77A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#050505]"
-          style={{
-            backgroundImage: 'linear-gradient(135deg, #F6E299 0%, #D9B43F 52%, #B88E18 100%)',
-          }}
-        >
-          <span>Go to Login Page</span>
-          <ArrowRight className="w-4 h-4 sm:w-[18px] sm:h-[18px] transition-transform duration-200 group-hover:translate-x-1 shrink-0" />
-        </motion.button>
+        <div className="relative inline-flex w-full max-w-[280px] sm:w-auto sm:max-w-none justify-center group/cta">
+          {/* Soft Ambient Golden Glow */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-1 rounded-full opacity-55 group-hover/cta:opacity-90 blur-xl transition-opacity duration-300"
+            style={{
+              background:
+                'linear-gradient(120deg, rgba(251,238,193,0.42) 0%, rgba(217,174,62,0.52) 50%, rgba(184,134,27,0.38) 100%)',
+            }}
+          />
+
+          <motion.button
+            type="button"
+            onClick={handleGoToLogin}
+            whileHover={prefersReducedMotion ? undefined : { y: -2 }}
+            whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
+            transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+            className="relative overflow-hidden inline-flex items-center justify-between sm:justify-center gap-3.5 min-h-[54px] w-full sm:w-auto pl-6 pr-2.5 sm:pl-7 sm:pr-2.5 rounded-full border border-[#FFF0BA]/70 text-[#0A0803] font-semibold text-[15px] sm:text-[15.5px] tracking-[0.04em] cursor-pointer transition-all duration-300 ease-out shadow-[0_10px_30px_rgba(212,175,55,0.26),inset_0_1px_0_rgba(255,250,224,0.85)] hover:shadow-[0_16px_42px_rgba(234,199,92,0.42),inset_0_1px_0_rgba(255,252,235,0.95)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F5DE93] focus-visible:ring-offset-2 focus-visible:ring-offset-[#050505] active:scale-[0.97]"
+            style={{
+              backgroundImage:
+                'linear-gradient(135deg, #FBEEC1 0%, #E8C764 42%, #C99728 76%, #B48018 100%)',
+            }}
+          >
+            {/* Subtle Metallic Light Sweep */}
+            {!prefersReducedMotion && (
+              <motion.span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 -skew-x-20 opacity-0 group-hover/cta:opacity-100 transition-opacity duration-300"
+                style={{
+                  background:
+                    'linear-gradient(90deg, transparent 0%, rgba(255,252,235,0.55) 50%, transparent 100%)',
+                }}
+                animate={{ x: ['-10%', '320%'] }}
+                transition={{
+                  duration: 3.4,
+                  repeat: Infinity,
+                  repeatDelay: 2.2,
+                  ease: 'easeInOut',
+                }}
+              />
+            )}
+
+            {/* Hover Sweep Accent */}
+            {!prefersReducedMotion && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 w-1/2 -translate-x-full -skew-x-20 group-hover/cta:translate-x-[260%] transition-transform duration-700 ease-out"
+                style={{
+                  background:
+                    'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.45) 50%, transparent 100%)',
+                }}
+              />
+            )}
+
+            <span className="relative z-10 inline-flex items-center gap-2.5">
+              <Sparkles
+                aria-hidden="true"
+                className="w-4 h-4 text-[#3F2C06] opacity-85 shrink-0"
+              />
+              <span className="whitespace-nowrap">Enter Platform</span>
+            </span>
+
+            <span
+              aria-hidden="true"
+              className="relative z-10 inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#0A0803]/92 border border-[#F5DE93]/35 text-[#F6E198] shadow-inner transition-transform duration-300 ease-out group-hover/cta:translate-x-0.5 shrink-0"
+            >
+              <ArrowRight className="w-4 h-4 transition-transform duration-300 ease-out group-hover/cta:translate-x-0.5" />
+            </span>
+          </motion.button>
+        </div>
       </motion.div>
     </main>
   );

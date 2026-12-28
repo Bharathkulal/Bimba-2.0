@@ -10,15 +10,15 @@ describe('LandingPage (Black & Gold Welcome Screen)', () => {
 
     expect(screen.getByRole('heading', { name: /bimba - ai/i })).toHaveClass('font-serif-heading');
     expect(screen.getByText(/reflect your best self/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /go to login page/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /enter platform/i })).toBeInTheDocument();
   });
 
-  it('invokes onNavigateToLogin when clicking Go to Login Page', async () => {
+  it('invokes onNavigateToLogin when clicking Enter Platform', async () => {
     const user = userEvent.setup();
     const onNavigateToLogin = vi.fn();
 
     render(<LandingPage onNavigateToLogin={onNavigateToLogin} user={null} />);
-    await user.click(screen.getByRole('button', { name: /go to login page/i }));
+    await user.click(screen.getByRole('button', { name: /enter platform/i }));
 
     expect(onNavigateToLogin).toHaveBeenCalledTimes(1);
   });
@@ -33,7 +33,7 @@ describe('LandingPage (Black & Gold Welcome Screen)', () => {
         onNavigateToDashboard={onNavigateToDashboard}
       />
     );
-    await user.click(screen.getByRole('button', { name: /go to login page/i }));
+    await user.click(screen.getByRole('button', { name: /enter platform/i }));
 
     expect(onNavigateToDashboard).toHaveBeenCalledTimes(1);
   });
