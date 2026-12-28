@@ -963,6 +963,16 @@ async def run_ats_analysis(
         },
     )
     if summary.ats_analysis is None:
+        schedule_devops_log(
+            db,
+            severity="ERROR",
+            module="ats",
+            event_code="ATS_ANALYSIS_FAILED",
+            message="ATS analysis failed to produce a result.",
+            http_method="POST",
+            route="/api/v1/resumes/{resume_id}/ats-analyze",
+            status_code=500,
+        )
         raise HTTPException(status_code=500, detail="ATS analysis failed to produce a result.")
     return summary.ats_analysis
 

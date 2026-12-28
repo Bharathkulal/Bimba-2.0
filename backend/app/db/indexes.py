@@ -362,6 +362,29 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
         name="idx_devops_logs_ttl",
     )
 
+    # ── DevOps Alerts & Messages (Phase 4) ────────────────────────────
+    await _safe_create_index(
+        db.devops_alerts,
+        [("id", ASCENDING)],
+        unique=True,
+        name="idx_devops_alerts_id_unique",
+    )
+    await _safe_create_index(
+        db.devops_alerts,
+        [("dedupe_key", ASCENDING), ("status", ASCENDING)],
+        name="idx_devops_alerts_dedupe_status",
+    )
+    await _safe_create_index(
+        db.devops_alerts,
+        [("last_seen_at", DESCENDING)],
+        name="idx_devops_alerts_last_seen",
+    )
+    await _safe_create_index(
+        db.devops_alerts,
+        [("status", ASCENDING), ("severity", ASCENDING), ("is_read", ASCENDING)],
+        name="idx_devops_alerts_filter",
+    )
+
     # ── Student Skill Learning Progress ───────────────────────────────
     await _safe_create_index(
         db.skill_learning_progress,

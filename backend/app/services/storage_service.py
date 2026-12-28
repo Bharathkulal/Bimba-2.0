@@ -69,6 +69,20 @@ def upload_resume_asset(
         }
     except Exception as exc:
         logger.warning("Cloudinary upload failed (non-fatal): %s", exc)
+        try:
+            from app.db import mongodb as _mongodb_mod
+            from app.services.devops_logger import schedule_devops_log
+
+            schedule_devops_log(
+                _mongodb_mod._db,
+                severity="WARNING",
+                module="cloudinary",
+                event_code="CLOUDINARY_UPLOAD_FAILED",
+                message="Cloudinary resume upload failed (non-fatal).",
+                error_details={"error_type": type(exc).__name__},
+            )
+        except Exception:
+            pass
         return None
 
 
@@ -99,6 +113,20 @@ def upload_company_logo_asset(
         }
     except Exception as exc:
         logger.warning("Cloudinary company logo upload failed (non-fatal): %s", exc)
+        try:
+            from app.db import mongodb as _mongodb_mod
+            from app.services.devops_logger import schedule_devops_log
+
+            schedule_devops_log(
+                _mongodb_mod._db,
+                severity="WARNING",
+                module="cloudinary",
+                event_code="CLOUDINARY_UPLOAD_FAILED",
+                message="Cloudinary company logo upload failed (non-fatal).",
+                error_details={"error_type": type(exc).__name__},
+            )
+        except Exception:
+            pass
         return None
 
 
@@ -130,4 +158,18 @@ def upload_announcement_attachment(
         }
     except Exception as exc:
         logger.warning("Cloudinary announcement attachment upload failed (non-fatal): %s", exc)
+        try:
+            from app.db import mongodb as _mongodb_mod
+            from app.services.devops_logger import schedule_devops_log
+
+            schedule_devops_log(
+                _mongodb_mod._db,
+                severity="WARNING",
+                module="cloudinary",
+                event_code="CLOUDINARY_UPLOAD_FAILED",
+                message="Cloudinary announcement attachment upload failed (non-fatal).",
+                error_details={"error_type": type(exc).__name__},
+            )
+        except Exception:
+            pass
         return None

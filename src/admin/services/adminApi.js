@@ -424,4 +424,37 @@ export const adminApi = {
   getDevOpsLogDetail(logId) {
     return adminRequest(`/api/admin/devops/logs/${encodeURIComponent(logId)}`);
   },
+
+  // ── DevOps Command Center (Phase 4: Alerts & Messages) ─────────────────────
+
+  getDevOpsAlerts(params = {}) {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return adminRequest(`/api/admin/devops/alerts${suffix}`);
+  },
+
+  getDevOpsAlertsUnreadCount() {
+    return adminRequest('/api/admin/devops/alerts/unread-count');
+  },
+
+  markDevOpsAlertRead(alertId) {
+    return adminRequest(`/api/admin/devops/alerts/${encodeURIComponent(alertId)}/read`, {
+      method: 'PATCH',
+    });
+  },
+
+  markAllDevOpsAlertsRead() {
+    return adminRequest('/api/admin/devops/alerts/read-all', {
+      method: 'PATCH',
+    });
+  },
+
+  resolveDevOpsAlert(alertId) {
+    return adminRequest(`/api/admin/devops/alerts/${encodeURIComponent(alertId)}/resolve`, {
+      method: 'PATCH',
+    });
+  },
 };

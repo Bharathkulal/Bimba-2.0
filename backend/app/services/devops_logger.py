@@ -206,6 +206,12 @@ async def log_devops_event(
             incident_id=incident_id,
         )
         await col.insert_one(dict(doc))
+        try:
+            from app.services.devops_alerts_service import maybe_trigger_alert_from_log
+
+            await maybe_trigger_alert_from_log(db, doc)
+        except Exception:
+            pass
         return doc
     except Exception as exc:
         logger.debug("devops_logs write skipped (non-fatal): %s", type(exc).__name__)

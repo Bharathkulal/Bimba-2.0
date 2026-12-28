@@ -25,6 +25,11 @@ vi.mock('../../services/adminApi', async (importOriginal) => {
       ...actual.adminApi,
       getDevOpsLogs: vi.fn(),
       getDevOpsLogDetail: vi.fn(),
+      getDevOpsAlerts: vi.fn(),
+      getDevOpsAlertsUnreadCount: vi.fn(),
+      markDevOpsAlertRead: vi.fn(),
+      markAllDevOpsAlertsRead: vi.fn(),
+      resolveDevOpsAlert: vi.fn(),
     },
   };
 });
@@ -59,6 +64,22 @@ beforeEach(() => {
     modules: ['api', 'ai_gateway'],
     retention_days: 30,
     streaming_mode: 'polling',
+  });
+  adminApi.getDevOpsAlertsUnreadCount.mockResolvedValue({
+    unread_count: 0,
+    active_count: 0,
+    critical_active_count: 0,
+  });
+  adminApi.getDevOpsAlerts.mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    total_pages: 1,
+    unread_count: 0,
+    active_count: 0,
+    critical_active_count: 0,
+    resolved_count: 0,
   });
 });
 
@@ -163,7 +184,6 @@ describe('DevOps Center pages & Phase 2 System Logs', () => {
 
   it('renders remaining UI-only DevOps routes with disabled unavailable actions', () => {
     const routes = [
-      ['/admin/devops/alerts', 'Alerts & Messages', /mark all read/i],
       ['/admin/devops/incidents', 'Incidents', /report incident/i],
       ['/admin/devops/health', 'Service Health', /run health probe/i],
       ['/admin/devops/deployments', 'CI/CD & Deployments', /trigger deployment/i],
@@ -177,6 +197,59 @@ describe('DevOps Center pages & Phase 2 System Logs', () => {
       expect(screen.getByRole('button', { name: disabledLabel })).toBeDisabled();
       unmount();
     }
+  });
+
+  it('loads real alerts, supports read/resolve/mark-all-read, and displays unread badge', async () => {
+    const user = userEvent.setup();
+    adminApi.getDevOpsAlertsUnreadCount.mockResolvedValue({
+      unread_count: 1,
+      active_count: 1,
+      critical_active_count: 0,
+    });
+    adminApi.getDevOpsAlerts.mockResolvedValue({
+      items: [
+        {
+          id: 'alt_001',
+          title: 'AI provider failed — fallback triggered',
+          message: 'Gemini timed out; switched to Groq.',
+          severity: 'WARNING',
+          service: 'ai_gateway',
+          status: 'active',
+          created_at: '2026-12-28T05:00:00+00:00',
+          last_seen_at: '2026-12-28T05:01:00+00:00',
+          occurrence_count: 2,
+          is_read: false,
+          resolved_at: null,
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+      unread_count: 1,
+      active_count: 1,
+      critical_active_count: 0,
+      resolved_count: 0,
+    });
+    adminApi.markDevOpsAlertRead.mockResolvedValue({ id: 'alt_001', is_read: true });
+    adminApi.resolveDevOpsAlert.mockResolvedValue({ id: 'alt_001', status: 'resolved' });
+    adminApi.markAllDevOpsAlertsRead.mockResolvedValue({ marked_read: 1 });
+
+    renderDevOpsAt('/admin/devops/alerts');
+
+    await waitFor(() =>
+      expect(screen.getByText('AI provider failed — fallback triggered')).toBeInTheDocument()
+    );
+    expect(screen.getByText('×2')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^mark read$/i }));
+    await waitFor(() => expect(adminApi.markDevOpsAlertRead).toHaveBeenCalledWith('alt_001'));
+
+    await user.click(screen.getByRole('button', { name: /^resolve$/i }));
+    await waitFor(() => expect(adminApi.resolveDevOpsAlert).toHaveBeenCalledWith('alt_001'));
+
+    await user.click(screen.getByRole('button', { name: /mark all read/i }));
+    await waitFor(() => expect(adminApi.markAllDevOpsAlertsRead).toHaveBeenCalledTimes(1));
   });
 
   it('loads real logs, supports filters, opens detail drawer, and copies sanitized JSON', async () => {
