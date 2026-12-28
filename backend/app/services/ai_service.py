@@ -22,6 +22,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 from app.core.config import settings
+from app.services.devops_logger import schedule_devops_log
 
 logger = logging.getLogger(__name__)
 
@@ -481,6 +482,19 @@ class AIGateway:
                 reason = sanitize_ai_error(str(exc))
                 attempts.append({"provider": name, "status": "failed", "reason": reason})
                 logger.warning("AI Gateway provider '%s' failed: %s", name, reason)
+                try:
+                    from app.db import mongodb as _mongodb_mod
+
+                    schedule_devops_log(
+                        _mongodb_mod._db,
+                        severity="WARNING",
+                        module="ai_gateway",
+                        event_code="AI_PROVIDER_FAILED",
+                        message=f"AI provider '{name}' failed; attempting fallback if available.",
+                        error_details={"provider": name, "reason": reason},
+                    )
+                except Exception:
+                    pass
                 continue
 
         await self._emit_telemetry({
@@ -495,6 +509,22 @@ class AIGateway:
             "expect_json": bool(expect_json),
             "created_at": datetime.now(timezone.utc),
         })
+        try:
+            from app.db import mongodb as _mongodb_mod
+
+            schedule_devops_log(
+                _mongodb_mod._db,
+                severity="ERROR",
+                module="ai_gateway",
+                event_code="AI_GATEWAY_EXHAUSTED",
+                message="All configured AI providers failed to respond.",
+                error_details={
+                    "attempt_count": len(attempts),
+                    "providers_tried": [str(a.get("provider") or "") for a in attempts],
+                },
+            )
+        except Exception:
+            pass
         raise AIGatewayUnavailableError(
             "All AI Gateway providers (Gemini, Groq, OpenRouter) are unavailable or failed.",
             attempts=attempts,

@@ -14,6 +14,7 @@ import {
   Activity,
 } from 'lucide-react';
 import { ADMIN_NAV_GROUPS } from './AdminSidebar';
+import { DEVOPS_ROUTE_TITLES } from '../devops/devopsConfig';
 
 const ROUTE_TITLES = {
   '/admin': 'Dashboard',
@@ -28,6 +29,7 @@ const ROUTE_TITLES = {
   '/admin/activity-logs': 'Activity Logs',
   '/admin/security': 'Authentication & Security',
   '/admin/settings': 'Settings & Configuration',
+  ...DEVOPS_ROUTE_TITLES,
 };
 
 function formatRelativeTime(iso) {
@@ -70,6 +72,7 @@ export default function AdminNavbar({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const isDevOpsSubroute = location.pathname.startsWith('/admin/devops/');
   const currentTitle = ROUTE_TITLES[location.pathname] || 'Dashboard';
 
   const quickNavMatches = useMemo(() => {
@@ -127,6 +130,17 @@ export default function AdminNavbar({
             Admin
           </Link>
           <ChevronRight className="hidden sm:inline w-3.5 h-3.5 text-slate-400 shrink-0" />
+          {isDevOpsSubroute && (
+            <>
+              <Link
+                to="/admin/devops"
+                className="hidden md:inline text-slate-500 hover:text-slate-800 transition font-medium whitespace-nowrap"
+              >
+                DevOps Center
+              </Link>
+              <ChevronRight className="hidden md:inline w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </>
+          )}
           <span className="font-semibold text-slate-900 truncate">{currentTitle}</span>
         </nav>
       </div>

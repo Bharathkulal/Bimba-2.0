@@ -24,6 +24,7 @@ from app.db.mongodb import get_database
 from app.schemas.auth import RegisterRequest, LoginRequest, TokenResponse, UserResponse
 from app.services.activity_logger import log_activity
 from app.services.admin_settings_service import load_effective_settings_dict, validate_password_against_policy
+from app.services.devops_logger import schedule_devops_log
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -139,6 +140,21 @@ def _enforce_auth_rate_limit(request: Request) -> None:
     while bucket and (now - bucket[0]) > 60.0:
         bucket.popleft()
     if len(bucket) >= limit:
+        try:
+            from app.db import mongodb as _mongodb_mod
+
+            schedule_devops_log(
+                _mongodb_mod._db,
+                severity="WARNING",
+                module="auth",
+                event_code="AUTH_RATE_LIMITED",
+                message="Authentication endpoint rate limit triggered.",
+                http_method=request.method,
+                route=request.url.path,
+                status_code=429,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many authentication attempts. Please wait a minute and try again.",
@@ -397,6 +413,17 @@ async def login(
                     user_email=identifier,
                     ip_address=request.client.host if request.client else "",
                 )
+                schedule_devops_log(
+                    db,
+                    severity="WARNING",
+                    module="auth",
+                    event_code="AUTH_ACCOUNT_LOCKED",
+                    message="Login blocked due to repeated failed attempts.",
+                    http_method="POST",
+                    route="/api/v1/auth/login",
+                    status_code=429,
+                    error_details={"lockout_minutes": lockout_mins},
+                )
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=f"Account temporarily locked after repeated failed attempts. Try again in {lockout_mins} minute(s).",
@@ -432,6 +459,16 @@ async def login(
             )
         except Exception:
             pass
+        schedule_devops_log(
+            db,
+            severity="WARNING",
+            module="auth",
+            event_code="AUTH_LOGIN_FAILED",
+            message="Login attempt rejected due to invalid credentials.",
+            http_method="POST",
+            route="/api/v1/auth/login",
+            status_code=401,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username/email or password.",

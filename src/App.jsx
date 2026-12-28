@@ -25,6 +25,8 @@ const AnnouncementsPage = lazy(() => import('./pages/AnnouncementsPage'));
 const CompaniesPage = lazy(() => import('./pages/CompaniesPage'));
 const AIAssistantPage = lazy(() => import('./pages/AIAssistantPage'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+const SkillAnalysisPage = lazy(() => import('./pages/SkillAnalysisPage'));
+const PlacementProgressPage = lazy(() => import('./pages/PlacementProgressPage'));
 
 const PlacementLayout = lazy(() => import('./layouts/PlacementLayout'));
 const PlacementDashboardPage = lazy(() => import('./pages/placement/PlacementDashboardPage'));
@@ -144,7 +146,7 @@ function AppRoutesShell() {
       fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
+      }).catch(() => { });
     }
     clearSession();
     setSession(null);
@@ -191,8 +193,8 @@ function AppRoutesShell() {
                       ? isAdminUser(currentUser)
                         ? '/admin/dashboard'
                         : isPlacementOfficerUser(currentUser)
-                        ? '/placement/dashboard'
-                        : '/home'
+                          ? '/placement/dashboard'
+                          : '/home'
                       : '/login'
                   )
                 }
@@ -201,8 +203,8 @@ function AppRoutesShell() {
                     isAdminUser(currentUser)
                       ? '/admin/dashboard'
                       : isPlacementOfficerUser(currentUser)
-                      ? '/placement/dashboard'
-                      : '/home'
+                        ? '/placement/dashboard'
+                        : '/home'
                   )
                 }
               />
@@ -329,6 +331,80 @@ function AppRoutesShell() {
                   onLogout={handleLogout}
                   onNavigate={navigateTo}
                 />
+              </StudentProtectedShell>
+            }
+          />
+
+          {/* Canonical /student/* Journey Routes (connected to the same real portal pages) */}
+          <Route
+            path="/student/dashboard"
+            element={
+              <StudentProtectedShell
+                currentUser={currentUser}
+                onNavigate={navigateTo}
+                onLogout={handleLogout}
+              >
+                <HomePage user={currentUser} onNavigate={navigateTo} />
+              </StudentProtectedShell>
+            }
+          />
+          <Route
+            path="/student/opportunities"
+            element={
+              <StudentProtectedShell
+                currentUser={currentUser}
+                onNavigate={navigateTo}
+                onLogout={handleLogout}
+              >
+                <JobsPage user={currentUser} onNavigate={navigateTo} />
+              </StudentProtectedShell>
+            }
+          />
+          <Route
+            path="/student/skill-analysis"
+            element={
+              <StudentProtectedShell
+                currentUser={currentUser}
+                onNavigate={navigateTo}
+                onLogout={handleLogout}
+              >
+                <SkillAnalysisPage user={currentUser} onNavigate={navigateTo} />
+              </StudentProtectedShell>
+            }
+          />
+          <Route
+            path="/student/applications"
+            element={
+              <StudentProtectedShell
+                currentUser={currentUser}
+                onNavigate={navigateTo}
+                onLogout={handleLogout}
+              >
+                <ApplicationsPage user={currentUser} onNavigate={navigateTo} />
+              </StudentProtectedShell>
+            }
+          />
+          <Route
+            path="/student/applications/:applicationId"
+            element={
+              <StudentProtectedShell
+                currentUser={currentUser}
+                onNavigate={navigateTo}
+                onLogout={handleLogout}
+              >
+                <ApplicationDetailPage user={currentUser} onNavigate={navigateTo} />
+              </StudentProtectedShell>
+            }
+          />
+          <Route
+            path="/student/placement"
+            element={
+              <StudentProtectedShell
+                currentUser={currentUser}
+                onNavigate={navigateTo}
+                onLogout={handleLogout}
+              >
+                <PlacementProgressPage user={currentUser} onNavigate={navigateTo} />
               </StudentProtectedShell>
             }
           />

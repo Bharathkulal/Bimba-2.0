@@ -52,6 +52,7 @@ from app.services.job_sources import (
     sanitize_external_url,
 )
 from app.services.placement_students_service import belongs_to_college
+from app.services.devops_logger import schedule_devops_log
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/jobs", tags=["Jobs & Internships"])
@@ -376,6 +377,16 @@ async def _query_matched_jobs(
                         await db.jobs.insert_one(j)
             except Exception as exc:
                 logger.warning("Auto job sync skipped: %s", exc)
+                schedule_devops_log(
+                    db,
+                    severity="WARNING",
+                    module="job_matching",
+                    event_code="JOB_AUTO_SYNC_FAILED",
+                    message="Automatic live job sync failed; continuing with cached jobs.",
+                    http_method="GET",
+                    route="/api/v1/jobs/",
+                    error_details={"error_type": type(exc).__name__},
+                )
 
     profile = await db.user_profiles.find_one({"user_id": user_id}) or {}
     preferences = _profile_to_preferences(profile)
@@ -643,7 +654,21 @@ async def analyze_job_with_ai(
     intel, resume_data, _skills, _corpus = extract_resume_intelligence(
         resume_doc, profile=profile, preferences=preferences
     )
-    return await run_ai_deep_job_analysis(doc, intel, resume_data)
+    try:
+        return await run_ai_deep_job_analysis(doc, intel, resume_data)
+    except Exception as exc:
+        schedule_devops_log(
+            db,
+            severity="ERROR",
+            module="job_matching",
+            event_code="JOB_AI_ANALYSIS_FAILED",
+            message="AI deep job analysis encountered an unexpected error.",
+            http_method="POST",
+            route="/api/v1/jobs/{job_id}/ai-analyze",
+            status_code=500,
+            error_details={"error_type": type(exc).__name__},
+        )
+        raise
 
 
 @router.post("/{job_id}/save", status_code=status.HTTP_201_CREATED)

@@ -32,6 +32,8 @@ venv.bak/
 coverage/
 *.lcov
 .pytest_cache/
+frontend-test-report.xml
+backend/pytest-report.xml
 
 # IDE & OS
 .vscode/

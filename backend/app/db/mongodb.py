@@ -47,13 +47,20 @@ async def _try_connect(uri: str, label: str) -> AsyncIOMotorClient:
         "serverSelectionTimeoutMS": 8000,
         "connectTimeoutMS": 8000,
         "socketTimeoutMS": 15000,
+        "maxIdleTimeMS": 45000,
+        "retryWrites": True,
+        "retryReads": True,
     }
     if uri.startswith("mongodb+srv://") or "tls=true" in uri.lower() or "ssl=true" in uri.lower():
         kwargs["tlsCAFile"] = certifi.where()
 
     client = AsyncIOMotorClient(uri, **kwargs)
-    await client.admin.command("ping")
-    return client
+    try:
+        await client.admin.command("ping")
+        return client
+    except Exception:
+        client.close()
+        raise
 
 
 async def connect_to_mongo() -> None:
@@ -89,6 +96,19 @@ async def connect_to_mongo() -> None:
                     fallback_uri,
                     settings.DATABASE_NAME,
                 )
+                try:
+                    from app.services.devops_logger import schedule_devops_log
+
+                    schedule_devops_log(
+                        _db,
+                        severity="ERROR",
+                        module="mongodb",
+                        event_code="DB_PRIMARY_CONNECT_FAILED",
+                        message=f"Primary MongoDB unreachable ({_last_error_code}); fell back to local database.",
+                        error_details={"error_code": _last_error_code, "active_source": "local_fallback"},
+                    )
+                except Exception:
+                    pass
                 return
             except Exception as fb_exc:
                 logger.error("❌ Local MongoDB fallback also failed: %s", fb_exc)

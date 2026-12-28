@@ -9,6 +9,7 @@ import {
   Sparkles,
   BarChart3,
   ScrollText,
+  ServerCog,
   Settings,
   Lock,
   X,
@@ -48,6 +49,7 @@ export const ADMIN_NAV_GROUPS = [
     heading: 'SYSTEM',
     items: [
       { label: 'Activity Logs', to: '/admin/activity-logs', icon: ScrollText },
+      { label: 'DevOps Center', to: '/admin/devops', icon: ServerCog },
       { label: 'Security', to: '/admin/security', icon: Lock },
       { label: 'Settings', to: '/admin/settings', icon: Settings },
     ],

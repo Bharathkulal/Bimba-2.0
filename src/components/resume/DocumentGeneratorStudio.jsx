@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -80,6 +81,7 @@ export default function DocumentGeneratorStudio({
   onBack,
   onBackToEditor,
 }) {
+  const navigate = useNavigate();
   const resumeId = resumeRecord?.id;
   const initialFmt = resumeRecord?.edited_resume?.formatting || {};
   const initialOrder =
@@ -974,6 +976,24 @@ export default function DocumentGeneratorStudio({
                     <span>Download Editable DOCX</span>
                   </button>
                 </div>
+              </div>
+
+              {/* Next Journey Step CTA */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-[#111827] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold">Your professional resume is ready!</h3>
+                  <p className="text-xs text-neutral-300 mt-0.5">
+                    Use your latest saved resume to discover AI-matched jobs and internships without re-uploading.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/student/opportunities')}
+                  className="px-4 py-2.5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Find Matching Jobs &amp; Internships</span>
+                </button>
               </div>
 
               {/* Generated Version History */}

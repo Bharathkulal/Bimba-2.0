@@ -8,7 +8,6 @@ import {
   Briefcase,
   Trophy,
   CheckCircle2,
-  Sparkles,
 } from 'lucide-react';
 
 export default function HeroSection({ onNavigateToLogin }) {
@@ -18,185 +17,174 @@ export default function HeroSection({ onNavigateToLogin }) {
       title: 'DISCOVER YOURSELF',
       subtitle: 'Identify strengths, aptitudes & career trajectories',
       icon: Compass,
-      active: true,
     },
     {
       step: '02',
       title: 'BUILD YOUR SKILLS',
       subtitle: 'Targeted tech competencies & project mastery',
       icon: Code2,
-      active: true,
     },
     {
       step: '03',
       title: 'CREATE YOUR RESUME',
       subtitle: 'ATS-standard architecture & impact phrasing',
       icon: FileText,
-      active: true,
     },
     {
       step: '04',
       title: 'EXPLORE OPPORTUNITIES',
       subtitle: 'Campus placement matching & company insights',
       icon: Briefcase,
-      active: true,
     },
     {
       step: '05',
       title: 'ACHIEVE YOUR GOALS',
       subtitle: 'Interview conversion & corporate placement',
       icon: Trophy,
-      active: true,
     },
   ];
 
   return (
-    <section id="home" className="relative overflow-hidden bg-[#090909] pt-12 pb-20 sm:pt-20 sm:pb-28 lg:pt-24 lg:pb-32">
-      {/* Subtle background ambient glow (luxurious gold, no purple gradients) */}
-      <div className="absolute inset-0 pointer-events-none overflow-hidden -z-10">
-        <div className="absolute top-10 left-1/2 -translate-x-1/2 w-[700px] h-[350px] bg-[#D4AF37]/5 blur-[140px] rounded-full" />
-        <div className="absolute -bottom-20 right-10 w-[400px] h-[300px] bg-[#D4AF37]/4 blur-[120px] rounded-full" />
-        <div className="absolute inset-0 bg-[radial-gradient(#292929_1px,transparent_1px)] [background-size:32px_32px] opacity-25" />
-      </div>
-
+    <section
+      id="home"
+      className="w-full bg-[#FBF9F5] pt-10 pb-14 sm:pt-14 sm:pb-20 lg:pt-20 lg:pb-24 overflow-x-clip"
+    >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-14 items-center">
-          {/* Left Column: Hero Copy */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center">
+          {/* Copy Column (Mobile-first stacking) */}
           <motion.div
-            className="lg:col-span-6 flex flex-col items-start"
-            initial={{ opacity: 0, y: 24 }}
+            className="lg:col-span-6 flex flex-col items-start min-w-0"
+            initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
           >
-            {/* Small Badge */}
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#151515] border border-[#D4AF37]/30 text-[#D4AF37] text-xs font-semibold tracking-widest uppercase mb-6 shadow-sm">
-              <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>YOUR CAREER. YOUR FUTURE. YOUR JOURNEY.</span>
+            {/* Eyebrow badge */}
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#F5F3EE] border border-[#E8E5DF] text-[#77736D] text-[11px] font-medium tracking-wider uppercase mb-5 max-w-full">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#C87552] shrink-0" />
+              <span className="truncate">Your Career. Your Future. Your Journey.</span>
             </div>
 
-            {/* Main Headline */}
-            <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold text-white tracking-tight leading-[1.12] mb-6 font-['Inter',sans-serif]">
+            {/* DM Serif Display Hero Headline */}
+            <h1 className="font-display text-[2.1rem] min-[360px]:text-[2.35rem] sm:text-5xl lg:text-[3.5rem] font-normal text-[#262522] tracking-[-0.015em] leading-[1.12] mb-4 sm:mb-5 break-words">
               Your Dreams Deserve{' '}
-              <span className="font-serif-heading italic font-normal gold-text-gradient block mt-1">
+              <span className="italic text-[#C87552] block sm:inline lg:block">
                 More Than Just a Degree.
               </span>
             </h1>
 
-            {/* Supporting Text */}
-            <p className="text-base sm:text-lg text-[#A1A1A1] max-w-xl leading-relaxed mb-9">
+            {/* Supporting copy */}
+            <p className="text-[15px] sm:text-base lg:text-[17px] text-[#77736D] max-w-xl leading-[1.65] mb-7 sm:mb-8">
               Your journey doesn't end in the classroom. Discover your potential, build professional skills, create powerful resumes, and move closer to the career you've always dreamed of.
             </p>
 
-            {/* CTA Buttons */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 w-full sm:w-auto mb-10">
+            {/* Touch-friendly CTA group (min 48px on mobile) */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto mb-7 sm:mb-9">
               <a
                 href="#login"
-                onClick={onNavigateToLogin ? (e) => { e.preventDefault(); onNavigateToLogin(); } : undefined}
-                className="inline-flex items-center justify-center gap-2.5 bg-gradient-to-r from-[#D4AF37] to-[#B88E18] hover:from-[#E5C158] hover:to-[#C99E22] text-black font-bold text-base px-7 py-3.5 rounded-xl shadow-lg shadow-[#D4AF37]/20 hover:shadow-[#D4AF37]/30 transition-all duration-200 active:scale-[0.98] group cursor-pointer"
+                onClick={
+                  onNavigateToLogin
+                    ? (e) => {
+                        e.preventDefault();
+                        onNavigateToLogin();
+                      }
+                    : undefined
+                }
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] bg-[#C87552] hover:bg-[#B56442] text-white font-medium text-[15px] px-7 rounded-xl transition-colors active:scale-[0.99] group cursor-pointer"
               >
                 <span>Start Your Journey</span>
-                <ArrowRight className="w-4.5 h-4.5 group-hover:translate-x-1 transition-transform" />
+                <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform shrink-0" />
               </a>
 
               <a
                 href="#features"
-                className="inline-flex items-center justify-center gap-2 bg-[#151515] hover:bg-[#1A1A1A] text-white hover:text-[#D4AF37] border border-[#292929] hover:border-[#D4AF37]/40 font-semibold text-base px-6 py-3.5 rounded-xl transition duration-200"
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] bg-[#FFFFFF] hover:bg-[#F5F3EE] text-[#262522] border border-[#E8E5DF] hover:border-[#C87552]/50 font-medium text-[15px] px-6 rounded-xl transition-colors"
               >
                 <span>Explore Bimba AI</span>
               </a>
             </div>
 
-            {/* Placement Trust Proof */}
-            <div className="flex items-center gap-6 pt-6 border-t border-[#292929] w-full text-xs text-[#A1A1A1]">
+            {/* Trust proof */}
+            <div className="flex flex-col min-[420px]:flex-row flex-wrap items-start min-[420px]:items-center gap-y-2.5 gap-x-6 pt-5 border-t border-[#E8E5DF] w-full text-xs sm:text-[13px] text-[#77736D]">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-[#D4AF37]" />
+                <CheckCircle2 className="w-4 h-4 text-[#C87552] shrink-0" />
                 <span>Dr. B. B. Hegde Placement Cohort</span>
               </div>
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-[#D4AF37]" />
+                <CheckCircle2 className="w-4 h-4 text-[#C87552] shrink-0" />
                 <span>Career Architecture Suite</span>
               </div>
             </div>
           </motion.div>
 
-          {/* Right Column: Career Journey Visualization */}
+          {/* 5-Stage Career Progression Pipeline Card */}
           <motion.div
-            className="lg:col-span-6 relative w-full"
-            initial={{ opacity: 0, scale: 0.96, y: 20 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            transition={{ duration: 0.9, delay: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="lg:col-span-6 w-full min-w-0"
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
           >
-            {/* Card Outer Shell with Subtle Gold Border */}
-            <div className="relative bg-[#111111] rounded-2xl border border-[#292929] shadow-2xl p-6 sm:p-8 overflow-hidden">
-              {/* Subtle top gold accent line */}
-              <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-[#D4AF37] to-transparent opacity-80" />
-
-              {/* Interface Header */}
-              <div className="flex items-center justify-between pb-5 border-b border-[#292929] mb-6">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold tracking-widest text-white uppercase font-['Inter',sans-serif]">
-                      Career Progression Pipeline
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#A1A1A1] mt-0.5">
+            <div className="bg-[#FFFFFF] rounded-2xl border border-[#E8E5DF] p-4 min-[360px]:p-5 sm:p-7">
+              {/* Card Header */}
+              <div className="flex flex-wrap items-start justify-between gap-2 pb-4 mb-4 sm:mb-5 border-b border-[#E8E5DF]">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold tracking-wider uppercase text-[#262522]">
+                    Career Progression Pipeline
+                  </p>
+                  <p className="text-xs text-[#77736D] mt-0.5">
                     End-to-End Professional Readiness Lifecycle
                   </p>
                 </div>
-                <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#151515] border border-[#D4AF37]/30 text-[11px] font-semibold text-[#D4AF37]">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#D4AF37] animate-pulse" />
-                  <span>5-STAGE SYSTEM</span>
-                </div>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F5F3EE] border border-[#E8E5DF] text-[10px] sm:text-[11px] font-medium text-[#C87552] shrink-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#C87552]" />
+                  <span>5-Stage System</span>
+                </span>
               </div>
 
-              {/* Connected Stages Pipeline */}
-              <div className="relative pl-2 sm:pl-4 space-y-4">
-                {/* Continuous Gold Connecting Line */}
-                <div className="absolute left-[23px] sm:left-[31px] top-6 bottom-6 w-[2px] bg-gradient-to-b from-[#D4AF37] via-[#D4AF37]/50 to-[#D4AF37]/20 -z-0" />
+              {/* Connected Stages */}
+              <div className="relative space-y-2.5 sm:space-y-3">
+                {/* Vertical connector line */}
+                <div
+                  aria-hidden="true"
+                  className="absolute left-[29px] sm:left-[33px] top-6 bottom-6 w-px bg-[#E8E5DF]"
+                />
 
-                {journeyStages.map((stage, idx) => {
+                {journeyStages.map((stage) => {
                   const Icon = stage.icon;
                   return (
-                    <motion.div
+                    <div
                       key={stage.step}
-                      className="group relative flex items-start gap-4 p-3 sm:p-3.5 rounded-xl bg-[#151515]/90 border border-[#292929] hover:border-[#D4AF37]/50 transition-all duration-300 z-10"
-                      initial={{ opacity: 0, x: 15 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      transition={{ duration: 0.4, delay: 0.3 + idx * 0.1 }}
-                      whileHover={{ x: 4 }}
+                      className="group relative z-10 flex items-start gap-3 sm:gap-3.5 p-3 sm:p-3.5 rounded-xl bg-[#FBF9F5] border border-[#E8E5DF] hover:border-[#C87552]/50 transition-colors min-w-0"
                     >
-                      {/* Step Indicator Node */}
-                      <div className="w-8 h-8 rounded-lg bg-[#090909] border border-[#D4AF37]/60 text-[#D4AF37] flex items-center justify-center shrink-0 shadow-sm group-hover:bg-[#D4AF37] group-hover:text-black transition-colors duration-300">
+                      <div className="w-9 h-9 rounded-lg bg-[#FFFFFF] border border-[#E8E5DF] group-hover:bg-[#C87552] group-hover:border-[#C87552] group-hover:text-white text-[#C87552] flex items-center justify-center shrink-0 transition-colors">
                         <Icon className="w-4 h-4" />
                       </div>
 
-                      {/* Stage Details */}
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between">
-                          <h4 className="text-xs sm:text-sm font-bold tracking-wider text-white group-hover:text-[#F5E6B8] transition-colors">
-                            <span className="text-[#D4AF37] mr-1.5 font-mono">{stage.step} —</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="text-[12px] min-[360px]:text-[13px] font-semibold tracking-wide text-[#262522] leading-snug">
+                            <span className="text-[#C87552] mr-1.5 font-medium">{stage.step}</span>
                             {stage.title}
-                          </h4>
-                          <span className="text-[10px] text-[#A1A1A1] font-mono uppercase tracking-widest hidden sm:inline">
-                            PHASE {stage.step}
+                          </h2>
+                          <span className="text-[10px] text-[#77736D] uppercase tracking-wider hidden sm:inline shrink-0">
+                            Phase {stage.step}
                           </span>
                         </div>
-                        <p className="text-[11px] sm:text-xs text-[#A1A1A1] mt-0.5 leading-snug">
+                        <p className="text-xs text-[#77736D] mt-0.5 leading-relaxed">
                           {stage.subtitle}
                         </p>
                       </div>
-                    </motion.div>
+                    </div>
                   );
                 })}
               </div>
 
-              {/* Bottom Metrics Pill */}
-              <div className="mt-6 pt-4 border-t border-[#292929] flex items-center justify-between text-xs text-[#A1A1A1]">
+              {/* Card Footer */}
+              <div className="mt-4 sm:mt-5 pt-3.5 border-t border-[#E8E5DF] flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs text-[#77736D]">
                 <span className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#D4AF37]" />
-                  Integrated Academic & Placement Alignment
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#C87552]" />
+                  Integrated Academic &amp; Placement Alignment
                 </span>
-                <span className="font-semibold text-white">BIMBA 2.0 Core</span>
+                <span className="font-medium text-[#262522]">Bimba 2.0 Core</span>
               </div>
             </div>
           </motion.div>

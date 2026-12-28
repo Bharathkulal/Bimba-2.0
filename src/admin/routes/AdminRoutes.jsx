@@ -11,6 +11,15 @@ const ReportsAnalytics = lazy(() => import('../pages/ReportsAnalytics'));
 const ActivityLogs = lazy(() => import('../pages/ActivityLogs'));
 const AdminSettings = lazy(() => import('../pages/Settings'));
 const AdminSecurity = lazy(() => import('../pages/Security'));
+const DevOpsLayout = lazy(() => import('../devops/components/DevOpsLayout'));
+const DevOpsOverview = lazy(() => import('../devops/pages/DevOpsOverview'));
+const DevOpsLogs = lazy(() => import('../devops/pages/DevOpsLogs'));
+const DevOpsAlerts = lazy(() => import('../devops/pages/DevOpsAlerts'));
+const DevOpsIncidents = lazy(() => import('../devops/pages/DevOpsIncidents'));
+const DevOpsHealth = lazy(() => import('../devops/pages/DevOpsHealth'));
+const DevOpsDeployments = lazy(() => import('../devops/pages/DevOpsDeployments'));
+const DevOpsResumePipeline = lazy(() => import('../devops/pages/DevOpsResumePipeline'));
+const DevOpsPerformance = lazy(() => import('../devops/pages/DevOpsPerformance'));
 const AdminNotFoundPage = lazy(() => import('../pages/AdminNotFoundPage'));
 const PortalLoginPage = lazy(() => import('../../components/PortalLoginPage'));
 
@@ -62,6 +71,16 @@ export function renderAdminRoutes(currentUser, onLogout, onAdminLoginSuccess) {
         <Route path="ai-management" element={<AIManagement />} />
         <Route path="analytics" element={<ReportsAnalytics />} />
         <Route path="activity-logs" element={<ActivityLogs />} />
+        <Route path="devops" element={<DevOpsLayout />}>
+          <Route index element={<DevOpsOverview />} />
+          <Route path="logs" element={<DevOpsLogs />} />
+          <Route path="alerts" element={<DevOpsAlerts />} />
+          <Route path="incidents" element={<DevOpsIncidents />} />
+          <Route path="health" element={<DevOpsHealth />} />
+          <Route path="deployments" element={<DevOpsDeployments />} />
+          <Route path="resume-pipeline" element={<DevOpsResumePipeline />} />
+          <Route path="performance" element={<DevOpsPerformance />} />
+        </Route>
         <Route path="security" element={<AdminSecurity />} />
         <Route path="settings" element={<AdminSettings />} />
         <Route path="*" element={<AdminNotFoundPage />} />
