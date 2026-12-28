@@ -1,0 +1,32 @@
+# Bimba AI 2.0 — Gitleaks Configuration
+# Extends ALL default Gitleaks rules without disabling any secret detectors.
+# Allowlists ONLY exact verified synthetic placeholder tokens used in unit-test
+# redaction assertions and .env.example (never real credentials or whole files).
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Exact verified synthetic placeholder strings in unit-test redaction fixtures"
+paths = [
+  '''^backend/\.env\.example$''',
+  '''^backend/tests/test_.*\.py$''',
+  '''^src/.*__tests__/.*$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^AIzaSyFakeSecretKey1234567890$''',
+  '''^AIzaSySecretMustNotLeak1234567890$''',
+  '''^AIzaSyDummyKeyValue1234567890$''',
+  '''^AIzaSyDummyKeyForTest1234567890$''',
+  '''^AIzaSySecretKeyValue1234567890$''',
+  '''^gsk_FakeGroqSecretKey1234567890$''',
+  '''^gsk_abcdefgh1234567890$''',
+  '''^gsk_1234567890abcdef1234$''',
+  '''^sk-or-v1-FakeOpenRouterKey123456$''',
+  '''^sk-or-v1-abcdefgh1234567890$''',
+  '''^sk-or-v1-1234567890abcdef1234$''',
+  '''^ghp_1234567890abcdefghijklmnop$''',
+  '''^github_pat_1234567890_abcdefghijklmnop$''',
+  '''^AKIAIOSFODNN7EXAMPLE$''',
+]

@@ -28,7 +28,10 @@ ENV VITE_ENABLE_TEST_CREDENTIALS=false
 RUN npm run build
 
 # ── Stage 2: Production Nginx Runtime ───────────────────────
-FROM nginx:1.27-alpine AS runtime
+FROM nginx:alpine AS runtime
+
+# Apply latest Alpine security patches
+RUN apk upgrade --no-cache
 
 # Remove default Nginx server config
 RUN rm -f /etc/nginx/conf.d/default.conf

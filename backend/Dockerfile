@@ -5,7 +5,7 @@
 # ============================================================
 
 # ── Stage 1: Dependency Builder ─────────────────────────────
-FROM python:3.11.9-slim AS builder
+FROM python:3.11-slim AS builder
 
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -13,7 +13,8 @@ ENV PIP_NO_CACHE_DIR=1 \
 WORKDIR /build
 
 # Build tools needed only if a wheel requires native compilation
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
         build-essential \
     && rm -rf /var/lib/apt/lists/*
 
@@ -22,10 +23,10 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 COPY requirements.txt .
-RUN pip install --upgrade pip && pip install -r requirements.txt
+RUN pip install --upgrade pip setuptools wheel && pip install -r requirements.txt
 
 # ── Stage 2: Production Runtime ─────────────────────────────
-FROM python:3.11.9-slim AS runtime
+FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -35,8 +36,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ENABLE_TEST_ACCOUNTS=False \
     PORT=8000
 
-# Minimal native runtime libraries required by PyMuPDF & rapidocr-onnxruntime
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Apply OS security patches and minimal native runtime libraries for PyMuPDF & rapidocr-onnxruntime
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
         libglib2.0-0 \
         libgl1 \
         libgomp1 \
