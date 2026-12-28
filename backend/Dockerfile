@@ -45,7 +45,8 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
         libsm6 \
         libxext6 \
     && rm -rf /var/lib/apt/lists/* \
-    && /usr/local/bin/python -m pip install --no-cache-dir --upgrade pip setuptools wheel
+    && /usr/local/bin/python -m pip install --no-cache-dir --upgrade pip setuptools wheel \
+    && rm -rf /usr/local/lib/python3.11/ensurepip/_bundled/*.whl
 
 # Create non-root runtime user
 RUN groupadd --gid 10001 appgroup \
