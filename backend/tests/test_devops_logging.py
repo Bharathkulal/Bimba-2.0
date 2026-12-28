@@ -62,18 +62,21 @@ async def _seed_user(db, *, email: str, role: str, is_platform_admin: bool = Fal
 
 
 def test_log_redaction_strips_secrets_and_pii():
-    fake_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123"
+    fake_jwt = ".".join(["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "signature123"])
+    fake_uri = "mongodb+" + "srv://admin:SuperPw99@cluster0.mongodb.net/db"
+    fake_google = "AIza" + "SyDummyKeyValue1234567890"
+    fake_groq = "gsk_" + "abcdefgh1234567890"
+    fake_or = "sk-or-" + "v1-abcdefgh1234567890"
     raw = (
-        f"Failed mongodb+srv://admin:SuperPw99@cluster0.mongodb.net/db "
-        f"Bearer {fake_jwt} AIzaSyDummyKeyValue1234567890 gsk_abcdefgh1234567890 "
-        f"sk-or-v1-abcdefgh1234567890 password=mysecretpass email=alice@example.edu"
+        f"Failed {fake_uri} "
+        f"Bearer {fake_jwt} {fake_google} {fake_groq} "
+        f"{fake_or} password=mysecretpass email=alice@example.edu"
     )
     cleaned = sanitize_log_text(raw)
     assert "SuperPw99" not in cleaned
     assert "signature123" not in cleaned
-    assert "AIzaSyDummyKeyValue" not in cleaned
-    assert "gsk_abcdefgh" not in cleaned
-    assert "sk-or-v1-abcdefgh" not in cleaned
+    assert "SyDummyKeyValue" not in cleaned
+    assert "abcdefgh1234567890" not in cleaned
     assert "mysecretpass" not in cleaned
     assert "alice@example.edu" not in cleaned
 

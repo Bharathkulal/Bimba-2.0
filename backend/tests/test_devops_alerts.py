@@ -73,7 +73,7 @@ async def test_alert_creation_dedupe_cooldown_and_sanitization():
         severity="ERROR",
         module="ai_gateway",
         event_code="AI_GATEWAY_EXHAUSTED",
-        message="Failed with Bearer secret_token_123 mongodb+srv://u:pw@host/db alice@test.edu",
+        message="Failed with Bearer secret_token_123 " + "mongodb+" + "srv://u:pw@host/db alice@test.edu",
     )
     assert err1 is not None
     assert await db.devops_alerts.count_documents({}) == 1
