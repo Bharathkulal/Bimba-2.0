@@ -122,16 +122,40 @@ class AIGateway:
             "total_requests": 0,
             "successful_requests": 0,
             "failed_requests": 0,
+            "timeout_count": 0,
             "fallback_count": 0,
             "last_provider": None,
             "last_status": None,
             "last_request_at": None,
             "providers": {
-                "gemini": {"requests": 0, "successes": 0, "failures": 0, "total_latency_ms": 0},
-                "groq": {"requests": 0, "successes": 0, "failures": 0, "total_latency_ms": 0},
-                "openrouter": {"requests": 0, "successes": 0, "failures": 0, "total_latency_ms": 0},
+                "gemini": self._empty_provider_stat(),
+                "groq": self._empty_provider_stat(),
+                "openrouter": self._empty_provider_stat(),
             },
         }
+
+    @staticmethod
+    def _empty_provider_stat() -> Dict[str, Any]:
+        return {
+            "requests": 0,
+            "successes": 0,
+            "failures": 0,
+            "timeouts": 0,
+            "consecutive_failures": 0,
+            "total_latency_ms": 0,
+            "last_latency_ms": None,
+            "last_success_at": None,
+            "last_failure_at": None,
+            "last_error": None,
+            "status": "unknown",
+        }
+
+    @staticmethod
+    def _is_timeout_error(exc: BaseException) -> bool:
+        if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
+            return True
+        msg = str(exc or "").lower()
+        return "timed out" in msg or "timeout" in msg
 
     def set_runtime_config(self, config: Dict[str, Any]) -> None:
         """Apply validated admin runtime settings to the live fallback chain."""
@@ -203,6 +227,7 @@ class AIGateway:
             }
         except Exception as exc:
             reason = sanitize_ai_error(str(exc))
+            is_timeout = self._is_timeout_error(exc)
             await self._emit_telemetry({
                 "provider": pid,
                 "model": None,
@@ -210,7 +235,7 @@ class AIGateway:
                 "latency_ms": 0,
                 "fallback_used": False,
                 "attempt_count": 1,
-                "attempts": [{"provider": pid, "status": "failed", "reason": reason}],
+                "attempts": [{"provider": pid, "status": "failed", "reason": reason, "is_timeout": is_timeout}],
                 "error_reason": reason,
                 "expect_json": False,
                 "is_health_probe": True,
@@ -221,6 +246,7 @@ class AIGateway:
                 "model": None,
                 "ok": False,
                 "latency_ms": None,
+                "is_timeout": is_timeout,
                 "message": reason,
             }
 
@@ -261,9 +287,104 @@ class AIGateway:
             "providers": {k: dict(v) for k, v in self._stats["providers"].items()},
         }
 
+    def get_provider_monitoring_snapshot(self) -> Dict[str, Any]:
+        """Return sanitized Phase 7 provider health, latency, reliability, and fallback metrics."""
+        configured_list = self.get_configured_providers()
+        configured_map = {p["id"]: p for p in configured_list}
+        enabled_map = self._runtime_config.get("enabled_providers") or {}
+        order = self._runtime_config.get("provider_order") or ["gemini", "groq", "openrouter"]
+
+        def _iso(v: Any) -> Optional[str]:
+            if isinstance(v, datetime):
+                return (v.astimezone(timezone.utc) if v.tzinfo else v.replace(tzinfo=timezone.utc)).isoformat()
+            return str(v) if v else None
+
+        providers_out: List[Dict[str, Any]] = []
+        any_healthy = False
+        any_configured = False
+        for priority_idx, pid in enumerate(order, start=1):
+            meta = configured_map.get(pid)
+            if not meta:
+                continue
+            pstat = self._stats["providers"].get(pid) or self._empty_provider_stat()
+            configured = bool(meta["configured"])
+            enabled = bool(enabled_map.get(pid, True))
+            if configured and enabled:
+                any_configured = True
+            reqs = int(pstat.get("requests") or 0)
+            succ = int(pstat.get("successes") or 0)
+            avg_latency = round(float(pstat.get("total_latency_ms") or 0) / succ, 1) if succ else None
+            consec_fail = int(pstat.get("consecutive_failures") or 0)
+            if not configured:
+                p_status = "unconfigured"
+            elif not enabled:
+                p_status = "disabled"
+            elif reqs == 0:
+                p_status = "standby"
+                any_healthy = True
+            elif consec_fail >= 3:
+                p_status = "unavailable"
+            elif consec_fail > 0:
+                p_status = "degraded"
+                any_healthy = True
+            else:
+                p_status = "healthy"
+                any_healthy = True
+            providers_out.append({
+                "id": pid,
+                "name": meta["name"],
+                "model": meta["model"],
+                "priority": priority_idx,
+                "configured": configured,
+                "enabled": enabled,
+                "status": p_status,
+                "requests": reqs,
+                "successes": succ,
+                "failures": int(pstat.get("failures") or 0),
+                "timeouts": int(pstat.get("timeouts") or 0),
+                "consecutive_failures": consec_fail,
+                "avg_latency_ms": avg_latency,
+                "last_latency_ms": pstat.get("last_latency_ms"),
+                "success_rate_pct": round((succ / reqs) * 100.0, 1) if reqs else None,
+                "last_success_at": _iso(pstat.get("last_success_at")),
+                "last_failure_at": _iso(pstat.get("last_failure_at")),
+                "last_error": sanitize_ai_error(pstat["last_error"]) if pstat.get("last_error") else None,
+            })
+
+        all_configured_failing = any_configured and all(
+            (not p["configured"]) or (not p["enabled"]) or p["consecutive_failures"] > 0
+            for p in providers_out
+        )
+        overall = (
+            "unconfigured"
+            if not any_configured
+            else "unavailable"
+            if (not any_healthy) or (self._stats.get("last_status") == "failed" and all_configured_failing)
+            else "healthy"
+            if all(
+                p["status"] in ("healthy", "standby", "unconfigured", "disabled")
+                for p in providers_out
+            )
+            else "degraded"
+        )
+        return {
+            "status": overall,
+            "fallback_chain": list(order),
+            "total_requests": int(self._stats.get("total_requests") or 0),
+            "successful_requests": int(self._stats.get("successful_requests") or 0),
+            "failed_requests": int(self._stats.get("failed_requests") or 0),
+            "timeout_count": int(self._stats.get("timeout_count") or 0),
+            "fallback_count": int(self._stats.get("fallback_count") or 0),
+            "last_provider": self._stats.get("last_provider"),
+            "last_status": self._stats.get("last_status"),
+            "last_checked_at": _iso(self._stats.get("last_request_at")) or datetime.now(timezone.utc).isoformat(),
+            "providers": providers_out,
+        }
+
     async def _emit_telemetry(self, event: Dict[str, Any]) -> None:
+        now = event.get("created_at") or datetime.now(timezone.utc)
         self._stats["total_requests"] += 1
-        self._stats["last_request_at"] = event.get("created_at")
+        self._stats["last_request_at"] = now
         self._stats["last_status"] = event.get("status")
         if event.get("status") == "success":
             self._stats["successful_requests"] += 1
@@ -273,6 +394,7 @@ class AIGateway:
         else:
             self._stats["failed_requests"] += 1
 
+        any_timeout_in_event = False
         for att in event.get("attempts") or []:
             pname = str(att.get("provider") or "")
             pstat = self._stats["providers"].get(pname)
@@ -280,10 +402,40 @@ class AIGateway:
                 continue
             pstat["requests"] += 1
             if att.get("status") == "success":
+                was_failing = int(pstat.get("consecutive_failures") or 0) > 0
                 pstat["successes"] += 1
+                pstat["consecutive_failures"] = 0
                 pstat["total_latency_ms"] += int(event.get("latency_ms") or 0)
+                pstat["last_latency_ms"] = int(event.get("latency_ms") or 0)
+                pstat["last_success_at"] = now
+                pstat["status"] = "healthy"
+                if was_failing:
+                    try:
+                        from app.db import mongodb as _mongodb_mod
+
+                        schedule_devops_log(
+                            _mongodb_mod._db,
+                            severity="SUCCESS",
+                            module="ai_gateway",
+                            event_code="AI_PROVIDER_RECOVERED",
+                            message=f"AI provider '{pname}' recovered after prior failures.",
+                            error_details={"provider": pname, "latency_ms": int(event.get("latency_ms") or 0)},
+                        )
+                    except Exception:
+                        pass
             else:
                 pstat["failures"] += 1
+                pstat["consecutive_failures"] = int(pstat.get("consecutive_failures") or 0) + 1
+                pstat["last_failure_at"] = now
+                if att.get("reason"):
+                    pstat["last_error"] = sanitize_ai_error(str(att["reason"]))
+                if att.get("is_timeout"):
+                    pstat["timeouts"] = int(pstat.get("timeouts") or 0) + 1
+                    any_timeout_in_event = True
+                pstat["status"] = "unavailable" if pstat["consecutive_failures"] >= 3 else "degraded"
+
+        if any_timeout_in_event:
+            self._stats["timeout_count"] = int(self._stats.get("timeout_count") or 0) + 1
 
         if self._event_sink is not None:
             try:
@@ -480,7 +632,13 @@ class AIGateway:
                 return result
             except Exception as exc:
                 reason = sanitize_ai_error(str(exc))
-                attempts.append({"provider": name, "status": "failed", "reason": reason})
+                is_timeout = self._is_timeout_error(exc)
+                attempts.append({
+                    "provider": name,
+                    "status": "failed",
+                    "reason": reason,
+                    "is_timeout": is_timeout,
+                })
                 logger.warning("AI Gateway provider '%s' failed: %s", name, reason)
                 try:
                     from app.db import mongodb as _mongodb_mod
@@ -491,7 +649,7 @@ class AIGateway:
                         module="ai_gateway",
                         event_code="AI_PROVIDER_FAILED",
                         message=f"AI provider '{name}' failed; attempting fallback if available.",
-                        error_details={"provider": name, "reason": reason},
+                        error_details={"provider": name, "reason": reason, "is_timeout": is_timeout},
                     )
                 except Exception:
                     pass

@@ -27,6 +27,10 @@ _REDACTION_PATTERNS: List[tuple[re.Pattern[str], str]] = [
 ]
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{4,64}$")
+_SUSPICIOUS_PATH_RE = re.compile(
+    r"(\.\./|%2e%2e|<script|union[\s+]+select|select[\s+]+.*from|/\.env|wp-admin|wp-login|/\.git)",
+    re.IGNORECASE,
+)
 
 
 def redact_sensitive(text: str) -> str:
@@ -105,9 +109,12 @@ class MetricsCollector:
         self.status_4xx = 0
         self.status_5xx = 0
         self.slow_requests = 0
+        self.timeout_count = 0
+        self.security_event_count = 0
         self.max_latency_ms = 0.0
         self._latencies: Deque[float] = deque(maxlen=self.MAX_LATENCY_SAMPLES)
         self._recent_errors: Deque[Dict[str, Any]] = deque(maxlen=self.MAX_RECENT_ERRORS)
+        self._recent_security_events: Deque[Dict[str, Any]] = deque(maxlen=self.MAX_RECENT_ERRORS)
         self._routes: Dict[str, Dict[str, Any]] = {}
 
     @property
@@ -133,6 +140,31 @@ class MetricsCollector:
                 self.max_latency_ms = duration_ms
             if duration_ms >= self.SLOW_REQUEST_THRESHOLD_MS:
                 self.slow_requests += 1
+            if status_code in (408, 504):
+                self.timeout_count += 1
+
+            clean_path = redact_sensitive(str(path or "").split("?", 1)[0])[:180]
+            sec_event_type = None
+            if status_code == 401:
+                sec_event_type = "unauthorized_access"
+            elif status_code == 403:
+                sec_event_type = "forbidden_access"
+            elif status_code == 429:
+                sec_event_type = "rate_limited"
+            elif _SUSPICIOUS_PATH_RE.search(str(path or "")):
+                sec_event_type = "suspicious_request_pattern"
+
+            if sec_event_type:
+                self.security_event_count += 1
+                self._recent_security_events.appendleft({
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "request_id": request_id,
+                    "event_type": sec_event_type,
+                    "method": method,
+                    "path": clean_path,
+                    "status_code": status_code,
+                    "duration_ms": duration_ms,
+                })
 
             if 200 <= status_code < 400:
                 self.status_2xx += 1
@@ -144,13 +176,13 @@ class MetricsCollector:
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                     "request_id": request_id,
                     "method": method,
-                    "path": path,
+                    "path": clean_path,
                     "status_code": status_code,
                     "duration_ms": duration_ms,
                     "error_type": f"HTTP_{status_code}",
                 })
 
-            key = f"{method} {path}"
+            key = f"{method} {clean_path}"
             if key in self._routes:
                 entry = self._routes[key]
                 entry["count"] += 1
@@ -168,13 +200,17 @@ class MetricsCollector:
 
     def record_exception(self, method: str, path: str, exc: Exception, request_id: str) -> None:
         with self._lock:
+            clean_path = redact_sensitive(str(path or "").split("?", 1)[0])[:180]
+            err_type = type(exc).__name__
+            if "timeout" in err_type.lower():
+                self.timeout_count += 1
             self._recent_errors.appendleft({
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "request_id": request_id,
                 "method": method,
-                "path": path,
+                "path": clean_path,
                 "status_code": 500,
-                "error_type": type(exc).__name__,
+                "error_type": err_type,
             })
 
     def error_summary(self) -> Dict[str, Any]:
@@ -220,6 +256,7 @@ class MetricsCollector:
                     "5xx": self.status_5xx,
                 },
                 "error_rate_pct": error_rate_pct,
+                "timeout_count": self.timeout_count,
                 "alert_level": self._alert_level(self.total_requests, self.status_5xx, error_rate_pct),
                 "latency_ms": {
                     "avg": avg_ms,
@@ -228,6 +265,10 @@ class MetricsCollector:
                     "slow_threshold_ms": self.SLOW_REQUEST_THRESHOLD_MS,
                     "slow_requests": self.slow_requests,
                     "sample_count": n,
+                },
+                "security_summary": {
+                    "total_events": self.security_event_count,
+                    "recent_events": list(self._recent_security_events),
                 },
                 "top_routes": top_routes,
                 "recent_errors": list(self._recent_errors),

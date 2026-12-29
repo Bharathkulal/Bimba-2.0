@@ -385,6 +385,39 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
         name="idx_devops_alerts_filter",
     )
 
+    # ── DevOps Diagnostics & Incidents (Phases 8 & 12) ────────────────
+    incident_retention_days = max(
+        7, min(365, int(getattr(settings, "DEVOPS_INCIDENT_RETENTION_DAYS", 90) or 90))
+    )
+    await _safe_create_index(
+        db.devops_incidents,
+        [("incident_id", ASCENDING)],
+        unique=True,
+        name="idx_devops_incidents_id_unique",
+    )
+    await _safe_create_index(
+        db.devops_incidents,
+        [("signature", ASCENDING), ("status", ASCENDING)],
+        name="idx_devops_incidents_sig_status",
+    )
+    await _safe_create_index(
+        db.devops_incidents,
+        [("last_seen_at", DESCENDING)],
+        name="idx_devops_incidents_last_seen",
+    )
+    await _safe_create_index(
+        db.devops_incidents,
+        [("status", ASCENDING), ("priority", ASCENDING), ("category", ASCENDING)],
+        name="idx_devops_incidents_filter",
+    )
+    # TTL only applies when resolved_at is a Date; active incidents remain retained.
+    await _safe_create_index(
+        db.devops_incidents,
+        [("resolved_at", ASCENDING)],
+        expireAfterSeconds=incident_retention_days * 86400,
+        name="idx_devops_incidents_resolved_ttl",
+    )
+
     # ── Student Skill Learning Progress ───────────────────────────────
     await _safe_create_index(
         db.skill_learning_progress,

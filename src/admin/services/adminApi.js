@@ -457,4 +457,48 @@ export const adminApi = {
       method: 'PATCH',
     });
   },
+
+  // ── DevOps Command Center (Phases 7–13) ────────────────────────────────────
+
+  getDevOpsOverview(range = '24h') {
+    return adminRequest(`/api/admin/devops/overview?range=${encodeURIComponent(range)}`);
+  },
+
+  getDevOpsAIHealth() {
+    return adminRequest('/api/admin/devops/ai-health');
+  },
+
+  getDevOpsIncidents(params = {}) {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return adminRequest(`/api/admin/devops/incidents${suffix}`);
+  },
+
+  resolveDevOpsIncident(incidentId, note = '') {
+    return adminRequest(`/api/admin/devops/incidents/${encodeURIComponent(incidentId)}/resolve`, {
+      method: 'PATCH',
+      body: JSON.stringify({ note }),
+    });
+  },
+
+  recoverDevOpsIncident(incidentId) {
+    return adminRequest(`/api/admin/devops/incidents/${encodeURIComponent(incidentId)}/recover`, {
+      method: 'POST',
+    });
+  },
+
+  getDevOpsDeploymentStatus() {
+    return adminRequest('/api/admin/devops/deployment-status');
+  },
+
+  getDevOpsPerformanceSecurity() {
+    return adminRequest('/api/admin/devops/performance-security');
+  },
+
+  getDevOpsAnalytics(range = '24h') {
+    return adminRequest(`/api/admin/devops/analytics?range=${encodeURIComponent(range)}`);
+  },
 };

@@ -212,6 +212,12 @@ async def log_devops_event(
             await maybe_trigger_alert_from_log(db, doc)
         except Exception:
             pass
+        try:
+            from app.services.devops_diagnostics_service import record_diagnostic_from_log
+
+            await record_diagnostic_from_log(db, doc)
+        except Exception:
+            pass
         return doc
     except Exception as exc:
         logger.debug("devops_logs write skipped (non-fatal): %s", type(exc).__name__)
