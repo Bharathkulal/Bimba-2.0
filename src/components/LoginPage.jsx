@@ -18,6 +18,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { loginWithBackend, registerWithBackend, saveSession } from '../config/authConfig';
+import { prefetchHomeData } from '../pages/HomePage';
 
 export default function LoginPage({ onBackToHome, onLoginSuccess }) {
   const [mode, setMode] = useState('login'); // 'login' | 'register'
@@ -69,6 +70,11 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
           : await loginWithBackend(trimmedEmail, trimmedPass);
 
       saveSession(authResult, rememberMe);
+      // Kick off dashboard data fetch immediately before route transition finishes (students only).
+      const role = authResult?.user?.rawRole || authResult?.user?.role;
+      if (role !== 'admin' && role !== 'placement_officer' && typeof prefetchHomeData === 'function') {
+        prefetchHomeData(authResult?.user?.id);
+      }
       if (onLoginSuccess) {
         onLoginSuccess(authResult.user);
       }
@@ -289,7 +295,7 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
                           if (errorMessage) setErrorMessage('');
                         }}
                         placeholder={
-                          mode === 'register' ? 'student@college.edu' : 'username or student@college.edu'
+                          mode === 'register' ? 'student@college.edu' : 'BCA23001'
                         }
                         required
                         className="w-full bg-[#0B0B0B] border border-[#292929] focus:border-[#D9B43F] focus:ring-1 focus:ring-[#D9B43F]/40 text-white placeholder-[#555555] text-sm rounded-xl pl-10 pr-4 py-3 transition-all duration-200 outline-none"
@@ -317,7 +323,7 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
                           setPassword(e.target.value);
                           if (errorMessage) setErrorMessage('');
                         }}
-                        placeholder="••••••••••••"
+                        placeholder={mode === 'register' ? 'Min 8 characters' : 'DD-MM-YYYY'}
                         required
                         minLength={mode === 'register' ? 8 : undefined}
                         className="w-full bg-[#0B0B0B] border border-[#292929] focus:border-[#D9B43F] focus:ring-1 focus:ring-[#D9B43F]/40 text-white placeholder-[#555555] text-sm rounded-xl pl-10 pr-11 py-3 transition-all duration-200 outline-none"
@@ -414,41 +420,17 @@ export default function LoginPage({ onBackToHome, onLoginSuccess }) {
                   </div>
                 )}
 
-                <div className="mt-6 pt-5 border-t border-[#222222] text-center">
-                  {mode === 'login' ? (
-                    <p className="text-xs text-[#A1A1A1]">
-                      New to Bimba AI?{' '}
-                      <button
-                        type="button"
-                        onClick={() => switchMode('register')}
-                        className="text-[#D9B43F] hover:text-[#F0D77A] font-semibold transition-colors underline-offset-4 hover:underline cursor-pointer"
-                      >
-                        Create an account.
-                      </button>
-                    </p>
-                  ) : (
-                    <p className="text-xs text-[#A1A1A1]">
-                      Already have an account?{' '}
-                      <button
-                        type="button"
-                        onClick={() => switchMode('login')}
-                        className="text-[#D9B43F] hover:text-[#F0D77A] font-semibold transition-colors underline-offset-4 hover:underline cursor-pointer"
-                      >
-                        Sign in instead.
-                      </button>
-                    </p>
-                  )}
-
-                  {onBackToHome && (
+                {onBackToHome && (
+                  <div className="mt-6 pt-5 border-t border-[#222222] text-center sm:hidden">
                     <button
                       onClick={onBackToHome}
-                      className="mt-4 sm:hidden text-xs text-[#777777] hover:text-[#D9B43F] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                      className="text-xs text-[#777777] hover:text-[#D9B43F] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       <span>Back to Home</span>
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             </div>
           </motion.div>

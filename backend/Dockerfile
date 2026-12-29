@@ -15,7 +15,7 @@ WORKDIR /build
 # Build tools needed only if a wheel requires native compilation
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
-        build-essential \
+    build-essential \
     && rm -rf /var/lib/apt/lists/*
 
 # Create isolated virtual environment
@@ -39,11 +39,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Apply OS security patches and minimal native runtime libraries for PyMuPDF & rapidocr-onnxruntime
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
-        libglib2.0-0 \
-        libgl1 \
-        libgomp1 \
-        libsm6 \
-        libxext6 \
+    libglib2.0-0 \
+    libgl1 \
+    libgomp1 \
+    libsm6 \
+    libxext6 \
     && rm -rf /var/lib/apt/lists/* \
     && /usr/local/bin/python -m pip install --no-cache-dir --upgrade "pip>=25.0" "setuptools>=78.1.1" "wheel>=0.45.1" \
     && rm -rf /usr/local/lib/python3.11/ensurepip/_bundled
@@ -69,6 +69,6 @@ EXPOSE 8000
 
 # Verify FastAPI serves HTTP 200 on /api/v1/health without requiring extra tools
 HEALTHCHECK --interval=30s --timeout=10s --start-period=25s --retries=3 \
-  CMD python -c "import json, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=8); data = json.loads(r.read().decode()); assert r.status == 200 and 'status' in data" || exit 1
+    CMD python -c "import json, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=8); data = json.loads(r.read().decode()); assert r.status == 200 and 'status' in data" || exit 1
 
 CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]

@@ -111,7 +111,7 @@ function AppRoutesShell() {
 
   const navigateTo = (newRoute) => {
     navigate(newRoute);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const handleLoginSuccess = (loggedInUser) => {

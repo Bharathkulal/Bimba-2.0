@@ -1,11 +1,16 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import LoginPage from '../LoginPage';
 import PortalLoginPage from '../PortalLoginPage';
 import { getAuthToken } from '../../config/authConfig';
+
+vi.mock('../../pages/HomePage', () => ({
+  default: () => null,
+  prefetchHomeData: vi.fn(),
+}));
 
 function mockJsonResponse(body, status = 200) {
   return {
@@ -39,9 +44,11 @@ describe('LoginPage (Student Auth UI)', () => {
 
     expect(screen.queryByText(/testing credentials/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /fill student/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/new to bimba ai/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /create an account/i })).not.toBeInTheDocument();
 
-    await user.type(screen.getByPlaceholderText(/username or student@college\.edu/i), 'asha@college.edu');
-    await user.type(screen.getByPlaceholderText(/•+/), 'StrongPass1!');
+    await user.type(screen.getByPlaceholderText('BCA23001'), 'asha@college.edu');
+    await user.type(screen.getByPlaceholderText('DD-MM-YYYY'), 'StrongPass1!');
     await user.click(screen.getByRole('button', { name: /sign in/i }));
 
     await waitFor(() => expect(onLoginSuccess).toHaveBeenCalledTimes(1));
@@ -49,23 +56,13 @@ describe('LoginPage (Student Auth UI)', () => {
     expect(getAuthToken()).toBe('stu-jwt');
   });
 
-  it('switches to register mode and validates short passwords', async () => {
-    const user = userEvent.setup();
-    const fetchSpy = vi.fn();
-    vi.stubGlobal('fetch', fetchSpy);
-
+  it('displays BCA23001 and DD-MM-YYYY placeholders without create account option', () => {
     render(<LoginPage onLoginSuccess={vi.fn()} onBackToHome={vi.fn()} />);
 
-    await user.click(screen.getByRole('button', { name: /create an account/i }));
-    await user.type(screen.getByPlaceholderText(/e\.g\. shreenidhi/i), 'Rohan Nair');
-    await user.type(screen.getByPlaceholderText(/student@college\.edu/i), 'rohan@college.edu');
-    const pwInput = screen.getByPlaceholderText(/•+/);
-    expect(pwInput).toHaveAttribute('minLength', '8');
-    await user.type(pwInput, '12345');
-    fireEvent.submit(pwInput.closest('form'));
-
-    expect(await screen.findByText(/at least 8 characters/i)).toBeInTheDocument();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText('BCA23001')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('DD-MM-YYYY')).toBeInTheDocument();
+    expect(screen.queryByText(/new to bimba ai/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /create an account/i })).not.toBeInTheDocument();
   });
 
   it('displays server error feedback when credentials are invalid', async () => {
@@ -77,8 +74,8 @@ describe('LoginPage (Student Auth UI)', () => {
 
     render(<LoginPage onLoginSuccess={vi.fn()} onBackToHome={vi.fn()} />);
 
-    await user.type(screen.getByPlaceholderText(/username or student@college\.edu/i), 'bad@college.edu');
-    await user.type(screen.getByPlaceholderText(/•+/), 'wrongpass');
+    await user.type(screen.getByPlaceholderText('BCA23001'), 'bad@college.edu');
+    await user.type(screen.getByPlaceholderText('DD-MM-YYYY'), 'wrongpass');
     await user.click(screen.getByRole('button', { name: /sign in/i }));
 
     expect(await screen.findByText(/incorrect email or password/i)).toBeInTheDocument();

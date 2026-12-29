@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
 import {
   Award,
   BriefcaseBusiness,
@@ -9,7 +8,6 @@ import {
   ArrowUpRight,
   Clock,
   FileText,
-  Loader2,
   AlertCircle,
   RefreshCw,
   GraduationCap,
@@ -17,40 +15,128 @@ import {
 } from 'lucide-react';
 import { announcementsApi, dashboardApi } from '../services/careerApi';
 
+const CACHE_PREFIX = 'bimba_home_cache_v1_';
+let inflightPrefetch = null;
+
+function readCachedHome(userId) {
+  if (!userId) return null;
+  try {
+    const raw = sessionStorage.getItem(`${CACHE_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.data && Date.now() - (parsed.ts || 0) < 5 * 60 * 1000) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedHome(userId, data, announcements) {
+  if (!userId || !data) return;
+  try {
+    sessionStorage.setItem(
+      `${CACHE_PREFIX}${userId}`,
+      JSON.stringify({ data, announcements: announcements || [], ts: Date.now() })
+    );
+  } catch {
+    // ignore quota/storage errors
+  }
+}
+
+export function prefetchHomeData(userId) {
+  const promise = Promise.all([
+    dashboardApi.getSummary(),
+    announcementsApi.list().catch(() => null),
+  ])
+    .then(([summary, annRes]) => {
+      const anns = annRes?.items?.slice(0, 3) || [];
+      writeCachedHome(userId, summary, anns);
+      return { summary, anns };
+    })
+    .catch(() => null);
+  inflightPrefetch = { userId, promise };
+  promise.finally(() => {
+    if (inflightPrefetch?.promise === promise) inflightPrefetch = null;
+  });
+  return promise;
+}
+
 export default function HomePage({ user, onNavigate }) {
-  const [data, setData] = useState(null);
-  const [announcements, setAnnouncements] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const userId = user?.id || user?._id || '';
+  const initialCache = readCachedHome(userId);
+  const [data, setData] = useState(initialCache?.data || null);
+  const [announcements, setAnnouncements] = useState(initialCache?.announcements || []);
+  const [loading, setLoading] = useState(!initialCache?.data);
   const [error, setError] = useState('');
 
-  const loadDashboard = async () => {
-    setLoading(true);
+  const loadDashboard = async (showSpinner = false) => {
+    if (showSpinner || !data) setLoading(true);
     setError('');
     try {
-      const [summary, annRes] = await Promise.all([
-        dashboardApi.getSummary(),
-        announcementsApi.list().catch(() => null),
-      ]);
+      let summary;
+      let anns;
+      if (inflightPrefetch && inflightPrefetch.userId === userId) {
+        const pre = await inflightPrefetch.promise;
+        if (pre?.summary) {
+          summary = pre.summary;
+          anns = pre.anns;
+        }
+      }
+      if (!summary) {
+        const [s, annRes] = await Promise.all([
+          dashboardApi.getSummary(),
+          announcementsApi.list().catch(() => null),
+        ]);
+        summary = s;
+        anns = annRes?.items?.slice(0, 3) || [];
+      }
       setData(summary);
-      setAnnouncements(annRes?.items?.slice(0, 3) || []);
+      setAnnouncements(anns);
+      writeCachedHome(userId, summary, anns);
     } catch (err) {
-      setError(err.message || 'Unable to load dashboard data from server.');
+      if (!data) {
+        setError(err.message || 'Unable to load dashboard data from server.');
+      }
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadDashboard();
+    loadDashboard(!initialCache?.data);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const displayName = data?.full_name || user?.name || user?.full_name || 'Candidate';
 
   if (loading) {
     return (
-      <div className="py-20 text-center space-y-3">
-        <Loader2 className="w-7 h-7 animate-spin text-[#D6B46A] mx-auto" />
-        <p className="text-xs font-mono text-[#A0A0A0]">Loading your career workspace...</p>
+      <div className="space-y-5 sm:space-y-6 animate-pulse" role="status" aria-label="Loading dashboard">
+        <div className="rounded-2xl bg-[#151515] border border-[#262626] p-5 sm:p-7 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-2.5">
+              <div className="h-3 w-28 rounded bg-[#262626]" />
+              <div className="h-7 w-64 max-w-full rounded bg-[#2A2A2A]" />
+              <div className="h-3.5 w-80 max-w-full rounded bg-[#222222]" />
+            </div>
+            <div className="h-11 w-full sm:w-44 rounded-xl bg-[#2A2418]" />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="h-24 rounded-xl bg-[#1B1B1B] border border-[#262626]" />
+            <div className="h-24 rounded-xl bg-[#1B1B1B] border border-[#262626]" />
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2 border-t border-[#242424]">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="h-16 rounded-xl bg-[#111111] border border-[#242424]" />
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="h-44 rounded-2xl bg-[#191919] border border-[#262626]" />
+          <div className="h-44 rounded-2xl bg-[#191919] border border-[#262626]" />
+        </div>
       </div>
     );
   }
@@ -132,12 +218,7 @@ export default function HomePage({ user, onNavigate }) {
         </div>
       )}
 
-      <motion.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.28 }}
-        className="rounded-2xl bg-[#151515] border border-[#262626] p-5 sm:p-7 space-y-5"
-      >
+      <div className="rounded-2xl bg-[#151515] border border-[#262626] p-5 sm:p-7 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <span className="text-[11px] font-mono uppercase tracking-widest text-[#D6B46A]">
@@ -255,7 +336,7 @@ export default function HomePage({ user, onNavigate }) {
             </button>
           ))}
         </div>
-      </motion.div>
+      </div>
 
       {/* Recent Applications & Upcoming Interviews (real DB data) */}
       {((data?.recent_applications?.length || 0) > 0 || (data?.upcoming_interviews?.length || 0) > 0) && (

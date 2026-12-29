@@ -7,6 +7,7 @@ scoped to the authenticated user:
 """
 from __future__ import annotations
 
+import asyncio
 from typing import List, Optional
 
 from bson import ObjectId
@@ -120,11 +121,63 @@ async def get_dashboard_summary(
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     user_id = str(current_user["_id"])
-    profile = await db.user_profiles.find_one({"user_id": user_id}) or {}
+
+    async def _fetch_resumes():
+        return [r async for r in db.resumes.find({"user_id": user_id}).sort([("is_default", -1), ("updated_at", -1)])]
+
+    async def _fetch_recent_apps():
+        return [d async for d in db.applications.find({"user_id": user_id}).sort("applied_at", -1).limit(20)]
+
+    async def _fetch_ats():
+        return [a async for a in db.ats_analysis.find({"user_id": user_id}).sort("created_at", -1).limit(2)]
+
+    async def _fetch_ai_convs():
+        return [c async for c in db.ai_conversations.find({"user_id": user_id}).sort("updated_at", -1).limit(2)]
+
+    async def _fetch_iv_parts():
+        iv_parts_col = getattr(db, "placement_interview_participants", None)
+        if iv_parts_col is None:
+            return []
+        try:
+            return [p async for p in iv_parts_col.find({"student_id": user_id})]
+        except Exception:
+            return []
+
+    async def _fetch_offer():
+        offers_col = getattr(db, "placement_offers", None)
+        if offers_col is None:
+            return None
+        try:
+            return await offers_col.find_one({"student_id": user_id})
+        except Exception:
+            return None
+
+    (
+        profile_doc,
+        resumes,
+        all_jobs,
+        apps_count,
+        saved_count,
+        app_docs,
+        ats_docs,
+        ai_convs,
+        iv_parts,
+        offer_doc,
+    ) = await asyncio.gather(
+        db.user_profiles.find_one({"user_id": user_id}),
+        _fetch_resumes(),
+        _query_matched_jobs(current_user=current_user, db=db, auto_sync=False),
+        db.applications.count_documents({"user_id": user_id}),
+        db.saved_jobs.count_documents({"user_id": user_id}),
+        _fetch_recent_apps(),
+        _fetch_ats(),
+        _fetch_ai_convs(),
+        _fetch_iv_parts(),
+        _fetch_offer(),
+    )
+    profile = profile_doc or {}
     completion = compute_profile_completion(current_user, profile)
 
-    # Resumes overview
-    resumes = [r async for r in db.resumes.find({"user_id": user_id}).sort([("is_default", -1), ("updated_at", -1)])]
     default_resume = resumes[0] if resumes else None
     latest_ats_score = default_resume.get("latest_ats_score") if default_resume else None
 
@@ -147,25 +200,15 @@ async def get_dashboard_summary(
             sort=[("updated_at", -1)],
         )
 
-    # Real matched jobs & internships from MongoDB
-    all_jobs = await _query_matched_jobs(
-        current_user=current_user,
-        db=db,
-        auto_sync=False,
-    )
     all_job_matches = [j for j in all_jobs if j.job_type != "Internship"]
     all_internship_matches = [j for j in all_jobs if j.job_type == "Internship"]
     rec_jobs = all_job_matches[:4]
     rec_internships = all_internship_matches[:4]
 
-    # Counts & real application/interview/selection summaries
-    apps_count = await db.applications.count_documents({"user_id": user_id})
-    saved_count = await db.saved_jobs.count_documents({"user_id": user_id})
-
     recent_apps: List[RecentApplicationOut] = []
     upcoming_ivs: List[UpcomingInterviewItemOut] = []
     interviews_cnt = 0
-    async for app_doc in db.applications.find({"user_id": user_id}).sort("applied_at", -1).limit(20):
+    for app_doc in app_docs:
         ts = app_doc.get("applied_at") or app_doc.get("created_at")
         if len(recent_apps) < 4:
             recent_apps.append(
@@ -195,14 +238,12 @@ async def get_dashboard_summary(
                 )
 
     # Campus placement interview records (real DB only)
-    iv_parts_col = getattr(db, "placement_interview_participants", None)
-    if iv_parts_col is not None:
-        try:
-            parts = [p async for p in iv_parts_col.find({"student_id": user_id})]
-            interviews_cnt = max(interviews_cnt, len(parts))
-            iv_col = getattr(db, "placement_interviews", None)
-            if iv_col is not None:
-                for p in parts[:5]:
+    if iv_parts:
+        interviews_cnt = max(interviews_cnt, len(iv_parts))
+        iv_col = getattr(db, "placement_interviews", None)
+        if iv_col is not None:
+            try:
+                for p in iv_parts[:5]:
                     iv_id = p.get("interview_id")
                     if not iv_id:
                         continue
@@ -223,30 +264,24 @@ async def get_dashboard_summary(
                                 source="campus",
                             )
                         )
-        except Exception:
-            pass
+            except Exception:
+                pass
 
     # Verified placement selection ONLY from authorized officer `placement_offers` collection
     verified_offer: Optional[VerifiedOfferOut] = None
     selection_status = "in_progress" if apps_count > 0 else "not_started"
-    offers_col = getattr(db, "placement_offers", None)
-    if offers_col is not None:
-        try:
-            offer_doc = await offers_col.find_one({"student_id": user_id})
-            if offer_doc:
-                st_raw = str(offer_doc.get("status") or "Selected")
-                if st_raw.lower() in ("selected", "accepted", "offered", "placed"):
-                    ct = offer_doc.get("created_at") or offer_doc.get("updated_at")
-                    verified_offer = VerifiedOfferOut(
-                        company_name=str(offer_doc.get("company_name") or "Partner Company"),
-                        role=str(offer_doc.get("role") or offer_doc.get("job_title") or ""),
-                        package_display=str(offer_doc.get("package_display") or offer_doc.get("ctc") or ""),
-                        offer_status=st_raw,
-                        confirmed_at=ct.isoformat() if hasattr(ct, "isoformat") else str(ct or ""),
-                    )
-                    selection_status = "selected"
-        except Exception:
-            pass
+    if offer_doc:
+        st_raw = str(offer_doc.get("status") or "Selected")
+        if st_raw.lower() in ("selected", "accepted", "offered", "placed"):
+            ct = offer_doc.get("created_at") or offer_doc.get("updated_at")
+            verified_offer = VerifiedOfferOut(
+                company_name=str(offer_doc.get("company_name") or "Partner Company"),
+                role=str(offer_doc.get("role") or offer_doc.get("job_title") or ""),
+                package_display=str(offer_doc.get("package_display") or offer_doc.get("ctc") or ""),
+                offer_status=st_raw,
+                confirmed_at=ct.isoformat() if hasattr(ct, "isoformat") else str(ct or ""),
+            )
+            selection_status = "selected"
 
     # Real Recent Activity assembled from MongoDB documents
     activity: List[ActivityItemOut] = []
@@ -262,7 +297,7 @@ async def get_dashboard_summary(
             )
         )
 
-    async for a in db.ats_analysis.find({"user_id": user_id}).sort("created_at", -1).limit(2):
+    for a in ats_docs:
         ts = a.get("created_at")
         activity.append(
             ActivityItemOut(
@@ -274,7 +309,7 @@ async def get_dashboard_summary(
             )
         )
 
-    async for app_doc in db.applications.find({"user_id": user_id}).sort("applied_at", -1).limit(3):
+    for app_doc in app_docs[:3]:
         ts = app_doc.get("applied_at")
         activity.append(
             ActivityItemOut(
@@ -286,7 +321,7 @@ async def get_dashboard_summary(
             )
         )
 
-    async for conv in db.ai_conversations.find({"user_id": user_id}).sort("updated_at", -1).limit(2):
+    for conv in ai_convs:
         ts = conv.get("updated_at")
         activity.append(
             ActivityItemOut(
