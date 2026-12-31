@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, Sparkles } from 'lucide-react';
+import { ArrowRight, ChevronDown, Sparkles } from 'lucide-react';
+import LandingSections from './components/landing/LandingSections';
 
 /**
  * Bimba AI — Luxury Obsidian & Gold Welcome Landing Page
@@ -36,29 +37,38 @@ export default function LandingPage({ onNavigateToLogin, user, onNavigateToDashb
     }
   };
 
+  const handleScrollToExplore = () => {
+    const el = document.getElementById('discover');
+    if (el) {
+      el.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth' });
+    }
+  };
+
   return (
-    <main className="relative min-h-[100dvh] w-full bg-[#030201] text-white flex flex-col justify-center items-center overflow-hidden px-5 py-10 selection:bg-[#D9B43F] selection:text-[#050402]">
-      {/* Deep Ambient Obsidian-to-Gold Corner Radiance */}
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div
-          className="absolute -top-28 -left-24 w-[68vw] max-w-[560px] aspect-square rounded-full opacity-30 blur-[120px]"
-          style={{
-            background: 'radial-gradient(circle, #F5CF6A 0%, #8E6215 44%, transparent 72%)',
-          }}
-        />
-        <div
-          className="absolute -bottom-32 -right-24 w-[70vw] max-w-[580px] aspect-square rounded-full opacity-28 blur-[125px]"
-          style={{
-            background: 'radial-gradient(circle, #F4CC63 0%, #8B5F13 44%, transparent 72%)',
-          }}
-        />
-        <div
-          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[78vw] max-w-[740px] h-[360px] rounded-full opacity-[0.12] blur-[110px]"
-          style={{
-            background: 'radial-gradient(ellipse, #E5BC54 0%, #6A4910 50%, transparent 75%)',
-          }}
-        />
-      </div>
+    <main className="relative w-full bg-[#080705] text-white overflow-x-clip selection:bg-[#D9B43F] selection:text-[#050402]">
+      {/* Hero Viewport Wrapper — Preserves Exact Obsidian & Gold Welcome Frame */}
+      <section className="relative min-h-[100svh] min-h-[100dvh] w-full bg-[#030201] flex flex-col justify-between items-center overflow-hidden px-5 pt-[max(2.5rem,env(safe-area-inset-top,0px))] pb-6">
+        {/* Deep Ambient Obsidian-to-Gold Corner Radiance (scoped to hero to avoid mobile overscroll voids) */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div
+            className="absolute -top-28 -left-24 w-[68vw] max-w-[560px] aspect-square rounded-full opacity-30 blur-[120px]"
+            style={{
+              background: 'radial-gradient(circle, #F5CF6A 0%, #8E6215 44%, transparent 72%)',
+            }}
+          />
+          <div
+            className="absolute -bottom-32 -right-24 w-[70vw] max-w-[580px] aspect-square rounded-full opacity-28 blur-[125px]"
+            style={{
+              background: 'radial-gradient(circle, #F4CC63 0%, #8B5F13 44%, transparent 72%)',
+            }}
+          />
+          <div
+            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[78vw] max-w-[740px] h-[360px] rounded-full opacity-[0.12] blur-[110px]"
+            style={{
+              background: 'radial-gradient(ellipse, #E5BC54 0%, #6A4910 50%, transparent 75%)',
+            }}
+          />
+        </div>
 
       {/* Top-Left Luminous Gold Silk Ribbon Wave */}
       <motion.svg
@@ -226,8 +236,8 @@ export default function LandingPage({ onNavigateToLogin, user, onNavigateToDashb
         />
       </motion.svg>
 
-      {/* Subtle Floating Golden Dust Sparks */}
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0">
+      {/* Subtle Floating Golden Dust Sparks (scoped to hero) */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
         {CORNER_PARTICLES.map((p, idx) => (
           <motion.span
             key={idx}
@@ -243,7 +253,7 @@ export default function LandingPage({ onNavigateToLogin, user, onNavigateToDashb
       </div>
 
       {/* Centered Hero Welcome Stack */}
-      <section className="relative z-10 w-full max-w-4xl flex flex-col items-center text-center">
+      <div className="relative z-10 flex-1 w-full max-w-4xl flex flex-col justify-center items-center text-center py-8 sm:py-10">
         {/* Emblem Flanked by Fading Gold Hairlines */}
         <motion.div
           initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
@@ -439,7 +449,49 @@ export default function LandingPage({ onNavigateToLogin, user, onNavigateToDashb
             className="pointer-events-none absolute -bottom-[1px] w-10 h-[2px] rounded-full bg-gradient-to-r from-transparent via-[#FFF7D6] to-transparent shadow-[0_0_10px_#FFE89E]"
           />
         </motion.div>
+      </div>
+
+      {/* Section 1 — Scroll to Explore */}
+      <motion.button
+        type="button"
+        onClick={handleScrollToExplore}
+        aria-label="Scroll to explore"
+        initial={prefersReducedMotion ? false : { opacity: 0 }}
+        animate={prefersReducedMotion ? { opacity: 0.8 } : { opacity: [0.45, 0.92, 0.45] }}
+        transition={
+          prefersReducedMotion
+            ? undefined
+            : { duration: 3, repeat: Infinity, ease: 'easeInOut' }
+        }
+        className="relative z-10 inline-flex flex-col items-center gap-2 min-h-[44px] px-4 py-1 text-[#D6B45E] hover:text-[#F4DE9B] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F4DE9B] rounded-lg"
+      >
+        <span className="text-[10px] font-medium uppercase tracking-[0.28em] text-[#A89C82]">
+          Scroll to Explore
+        </span>
+        <span
+          aria-hidden="true"
+          className="w-px h-6 bg-gradient-to-b from-[#D6B45E]/80 to-[#D6B45E]/15"
+        />
+        <motion.span
+          aria-hidden="true"
+          animate={prefersReducedMotion ? undefined : { y: [0, 4, 0] }}
+          transition={
+            prefersReducedMotion
+              ? undefined
+              : { duration: 1.8, repeat: Infinity, ease: 'easeInOut' }
+          }
+          className="-mt-2 text-[#D6B45E]"
+        >
+          <ChevronDown className="w-4 h-4" />
+        </motion.span>
+      </motion.button>
       </section>
+
+      {/* Sections 2–7: Discover, Features, Timeline, Brand Statement, Final CTA & Footer */}
+      <LandingSections
+        onGetStarted={handleGoToLogin}
+        prefersReducedMotion={prefersReducedMotion}
+      />
     </main>
   );
 }

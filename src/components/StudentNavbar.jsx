@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, LogOut, Bell, X, Check, Briefcase } from 'lucide-react';
+import { Sparkles, LogOut, Bell, X, Check } from 'lucide-react';
 import collegeLogo from '../assets/college-logo.jpg';
 import { dashboardApi } from '../services/careerApi';
 
@@ -135,21 +135,6 @@ export default function StudentNavbar({
               Dr. B. B. Hegde Placement
             </span>
           </div>
-
-          {/* Mobile Quick Link to Application Tracker */}
-          <button
-            type="button"
-            onClick={() => onNavigate && onNavigate('/applications')}
-            aria-label="My Applications"
-            title="My Applications Tracker"
-            className={`md:hidden p-2 rounded-xl border transition-colors cursor-pointer ${
-              activeRoute.startsWith('/applications')
-                ? 'bg-[#F97316] border-[#EA580C] text-white'
-                : 'bg-[#121212] border-[#292929] text-[#E5C34B] hover:border-[#E5C34B]/40'
-            }`}
-          >
-            <Briefcase className="w-4 h-4" />
-          </button>
 
           {/* Campus Notifications Bell */}
           <div className="relative">
