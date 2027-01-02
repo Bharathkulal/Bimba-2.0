@@ -49,13 +49,16 @@ export default function Phase2VerificationFlow({ resumeRecord, onBack, onApprove
 
   const startedRef = useRef(false);
   const pollTimerRef = useRef(null);
+  const pollingBusyRef = useRef(false);
+  const pollErrorsRef = useRef(0);
 
-  const stopPolling = () => {
+  const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
     }
-  };
+    pollingBusyRef.current = false;
+  }, []);
 
   const loadParsedAndReport = useCallback(async () => {
     if (!resumeId) return null;
@@ -68,47 +71,104 @@ export default function Phase2VerificationFlow({ resumeRecord, onBack, onApprove
     }
   }, [resumeId]);
 
+  const startStatusPolling = useCallback(() => {
+    if (!resumeId) return;
+    stopPolling();
+    pollErrorsRef.current = 0;
+    pollTimerRef.current = setInterval(async () => {
+      if (pollingBusyRef.current) return;
+      pollingBusyRef.current = true;
+      try {
+        const st = await resumeApi.getPhase2ParseStatus(resumeId);
+        pollErrorsRef.current = 0;
+        setStatusData(st);
+        setErrorMsg('');
+
+        if (st.phase2_status === 'review_required' || st.phase2_status === 'completed') {
+          stopPolling();
+          const loaded = await loadParsedAndReport();
+          setLoadingParse(false);
+          if (loaded) {
+            setPhaseView('review');
+          }
+        } else if (st.phase2_status === 'failed') {
+          stopPolling();
+          setLoadingParse(false);
+          setErrorMsg(st.error || 'AI parsing encountered an error. Click Retry below.');
+        }
+      } catch (pollErr) {
+        pollErrorsRef.current += 1;
+        // Tolerate brief transient network/proxy hiccups while backend keeps parsing.
+        if (pollErrorsRef.current >= 6) {
+          stopPolling();
+          setLoadingParse(false);
+          setErrorMsg(pollErr?.message || 'Unable to check parsing progress. Please retry.');
+        }
+      } finally {
+        pollingBusyRef.current = false;
+      }
+    }, 1000);
+  }, [resumeId, loadParsedAndReport, stopPolling]);
+
   const runParsingNow = useCallback(
     async (isRetry = false) => {
       if (!resumeId) return;
       setLoadingParse(true);
       setErrorMsg('');
       setPhaseView('progress');
-
-      stopPolling();
-      pollTimerRef.current = setInterval(async () => {
-        try {
-          const st = await resumeApi.getPhase2ParseStatus(resumeId);
-          setStatusData(st);
-        } catch {
-          // ignore transient poll errors
-        }
-      }, 650);
+      startStatusPolling();
 
       try {
         const res = isRetry
-          ? await resumeApi.retryPhase2Parse(resumeId)
-          : await resumeApi.startPhase2Parse(resumeId);
-        stopPolling();
+          ? await resumeApi.retryPhase2Parse(resumeId, { asyncMode: true })
+          : await resumeApi.startPhase2Parse(resumeId, { asyncMode: true });
         setStatusData(res);
-        const loaded = await loadParsedAndReport();
-        if (loaded && (res.phase2_status === 'review_required' || res.phase2_status === 'completed')) {
-          setPhaseView('review');
+
+        if (res.phase2_status === 'review_required' || res.phase2_status === 'completed') {
+          stopPolling();
+          const loaded = await loadParsedAndReport();
+          setLoadingParse(false);
+          if (loaded) {
+            setPhaseView('review');
+          }
+        } else if (res.phase2_status === 'failed') {
+          stopPolling();
+          setLoadingParse(false);
+          setErrorMsg(res.error || 'AI parsing encountered an error. Click Retry below.');
+        } else {
+          // Async background parse accepted — polling transitions automatically on completion.
+          setLoadingParse(true);
         }
       } catch (err) {
-        stopPolling();
+        // Recover gracefully if proxy dropped a long connection while backend finished/runs.
         try {
           const latestSt = await resumeApi.getPhase2ParseStatus(resumeId);
           setStatusData(latestSt);
+          if (latestSt.phase2_status === 'review_required' || latestSt.phase2_status === 'completed') {
+            stopPolling();
+            const loaded = await loadParsedAndReport();
+            setErrorMsg('');
+            setLoadingParse(false);
+            if (loaded) {
+              setPhaseView('review');
+            }
+            return;
+          }
+          if (latestSt.phase2_status === 'parsing') {
+            setErrorMsg('');
+            setLoadingParse(true);
+            startStatusPolling();
+            return;
+          }
         } catch {
-          // ignore
+          // fall through to real error display
         }
-        setErrorMsg(err.message || 'AI parsing encountered an error.');
-      } finally {
+        stopPolling();
         setLoadingParse(false);
+        setErrorMsg(err.message || 'AI parsing encountered an error.');
       }
     },
-    [resumeId, loadParsedAndReport]
+    [resumeId, loadParsedAndReport, startStatusPolling, stopPolling]
   );
 
   useEffect(() => {
@@ -122,6 +182,9 @@ export default function Phase2VerificationFlow({ resumeRecord, onBack, onApprove
         if (st.phase2_status === 'review_required' || st.phase2_status === 'completed') {
           const loaded = await loadParsedAndReport();
           if (loaded) setPhaseView('review');
+        } else if (st.phase2_status === 'parsing') {
+          setLoadingParse(true);
+          startStatusPolling();
         } else if (st.phase2_status === 'pending') {
           await runParsingNow(false);
         } else if (st.phase2_status === 'failed') {
@@ -134,7 +197,7 @@ export default function Phase2VerificationFlow({ resumeRecord, onBack, onApprove
     };
     init();
     return () => stopPolling();
-  }, [resumeId, loadParsedAndReport, runParsingNow]);
+  }, [resumeId, loadParsedAndReport, runParsingNow, startStatusPolling, stopPolling]);
 
   if (phaseView === 'review' && parsedPayload) {
     return (

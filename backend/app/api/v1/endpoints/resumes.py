@@ -23,6 +23,7 @@ Endpoints:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -1465,27 +1466,98 @@ async def _execute_phase2_for_doc(
     return _build_phase2_status_response(updated_doc)
 
 
+_ACTIVE_PHASE2_TASKS: Dict[str, asyncio.Task] = {}
+
+
+async def _run_phase2_background_safe(db: AsyncIOMotorDatabase, doc: dict, user_id: str) -> None:
+    resume_id = str(doc["_id"])
+    oid = doc["_id"]
+    try:
+        await _execute_phase2_for_doc(db, doc, user_id)
+    except HTTPException as exc:
+        logger.warning("Background Phase 2 parse failed for %s: %s", resume_id, exc.detail)
+        await db.resumes.update_one(
+            {"_id": oid, "user_id": user_id},
+            {
+                "$set": {
+                    "phase2_status": "failed",
+                    "processing_status": "failed",
+                    "phase2_error": str(exc.detail)[:400],
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            },
+        )
+    except Exception as exc:
+        logger.exception("Unexpected background Phase 2 error for %s", resume_id)
+        await db.resumes.update_one(
+            {"_id": oid, "user_id": user_id},
+            {
+                "$set": {
+                    "phase2_status": "failed",
+                    "processing_status": "failed",
+                    "phase2_error": f"AI parsing failed ({type(exc).__name__}). Please retry.",
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            },
+        )
+    finally:
+        _ACTIVE_PHASE2_TASKS.pop(resume_id, None)
+
+
+async def _start_phase2_async(db: AsyncIOMotorDatabase, doc: dict, user_id: str) -> Phase2StatusResponse:
+    resume_id = str(doc["_id"])
+    existing_task = _ACTIVE_PHASE2_TASKS.get(resume_id)
+    if existing_task is not None and not existing_task.done():
+        return _build_phase2_status_response(doc)
+
+    init_stages = [s.model_dump() for s in build_initial_phase2_stages()]
+    now = datetime.now(timezone.utc)
+    await db.resumes.update_one(
+        {"_id": doc["_id"], "user_id": user_id},
+        {
+            "$set": {
+                "phase2_status": "parsing",
+                "processing_status": "parsing",
+                "phase2_approved": False,
+                "phase2_error": None,
+                "phase2_stages": init_stages,
+                "updated_at": now,
+            }
+        },
+    )
+    task = asyncio.create_task(_run_phase2_background_safe(db, doc, user_id))
+    _ACTIVE_PHASE2_TASKS[resume_id] = task
+    fresh_doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    return _build_phase2_status_response(fresh_doc)
+
+
 @router.post("/{resume_id}/parse", response_model=Phase2StatusResponse)
 async def start_phase2_parsing(
     resume_id: str,
+    async_mode: bool = Query(False),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """Run Phase 2 AI parsing + source mapping + content verification on Phase 1 extracted data."""
     user_id = str(current_user["_id"])
     doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    if async_mode:
+        return await _start_phase2_async(db, doc, user_id)
     return await _execute_phase2_for_doc(db, doc, user_id)
 
 
 @router.post("/{resume_id}/parse/retry", response_model=Phase2StatusResponse)
 async def retry_phase2_parsing(
     resume_id: str,
+    async_mode: bool = Query(False),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """Retry or re-run Phase 2 parsing using existing Phase 1 extracted text/pages."""
     user_id = str(current_user["_id"])
     doc = await _get_owned_resume_doc(db, resume_id, user_id)
+    if async_mode:
+        return await _start_phase2_async(db, doc, user_id)
     return await _execute_phase2_for_doc(db, doc, user_id)
 
 

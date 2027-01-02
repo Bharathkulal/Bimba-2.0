@@ -273,14 +273,16 @@ export const resumeApi = {
   },
 
   // ── Phase 2: AI Parsing, Source Mapping & Content Verification ──────────────
-  startPhase2Parse(id) {
-    return request(`/api/v1/resumes/${id}/parse`, {
+  startPhase2Parse(id, { asyncMode = true } = {}) {
+    const qs = asyncMode ? '?async_mode=true' : '';
+    return request(`/api/v1/resumes/${id}/parse${qs}`, {
       method: 'POST',
     });
   },
 
-  retryPhase2Parse(id) {
-    return request(`/api/v1/resumes/${id}/parse/retry`, {
+  retryPhase2Parse(id, { asyncMode = true } = {}) {
+    const qs = asyncMode ? '?async_mode=true' : '';
+    return request(`/api/v1/resumes/${id}/parse/retry${qs}`, {
       method: 'POST',
     });
   },
